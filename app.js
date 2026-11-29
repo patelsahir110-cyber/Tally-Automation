@@ -3241,13 +3241,14 @@ function formatDate(value) {
 
 async function syncNow() {
   state.busy = true;
-  state.notice = "Synchronizing with local Tally...";
+  state.notice = "Synchronizing with local TallyPrime...";
   render();
   try {
     const result = await api("/api/tally/sync", { method: "POST" });
     state.lastSyncResult = result;
-    state.notice = result.online ? `Synchronization complete. ${Object.values(result.synced || {}).reduce((sum, count) => sum + Number(count || 0), 0)} records refreshed from Tally.` : result.message;
     await refreshAll();
+    await reconcileBankImportWithLiveMasters();
+    state.notice = result.online ? `Synchronization complete. Refreshed live masters from TallyPrime.` : result.message;
   } catch (error) {
     setNotice(error.message);
   } finally {
@@ -4076,20 +4077,50 @@ async function handleBankPdfUpload(inputEl) {
 
 function getFilteredBankTransactions() {
   const all = state.bankImportTransactions || [];
-  const q = (state.bankImportSearch || "").trim().toLowerCase();
+  const rawQ = (state.bankImportSearch || "").trim().toLowerCase();
   const fType = state.bankImportFilterType || "all";
   const fLedger = state.bankImportFilterLedgerStatus || "all";
   const fSend = state.bankImportFilterSendStatus || "all";
   const minAmt = parseFloat(state.bankImportMinAmount) || 0;
   const maxAmt = parseFloat(state.bankImportMaxAmount) || Infinity;
 
+  // Normalized query: strip non-alphanumeric and collapse repeated letters (e.g. husa -> husain, ss -> s, ll -> l)
+  const normQ = rawQ.replace(/[^a-z0-9]/g, "").replace(/(.)\1+/g, "$1");
+
   return all.filter((item) => {
-    // 1. Narration search
-    if (q) {
+    // 1. Intelligent Narration, Ledger & AI Search
+    if (rawQ) {
       const narr = (item.narration || "").toLowerCase();
-      const mode = (item.mode || "").toLowerCase();
       const leg = (item.assigned_ledger || "").toLowerCase();
-      if (!narr.includes(q) && !mode.includes(q) && !leg.includes(q)) return false;
+      const aiLeg = (item.ai_suggested_ledger || "").toLowerCase();
+      const aiGrp = (item.ai_suggested_group || "").toLowerCase();
+      const mode = (item.mode || "").toLowerCase();
+      const vType = (item.voucher_type || "").toLowerCase();
+      const chq = (item.cheque_no || "").toLowerCase();
+
+      // Direct substring match across narration, assigned ledger, AI suggested ledger & group
+      const directMatch = narr.includes(rawQ) || 
+                          leg.includes(rawQ) || 
+                          aiLeg.includes(rawQ) || 
+                          aiGrp.includes(rawQ) || 
+                          mode.includes(rawQ) || 
+                          vType.includes(rawQ) || 
+                          chq.includes(rawQ);
+
+      if (!directMatch) {
+        // Tolerant / Normalized matching (e.g. typing 'husa' matches 'Hussain Mushtaq' or 'hussainmushtaq7')
+        if (normQ && normQ.length >= 2) {
+          const normNarr = narr.replace(/[^a-z0-9]/g, "").replace(/(.)\1+/g, "$1");
+          const normLeg = leg.replace(/[^a-z0-9]/g, "").replace(/(.)\1+/g, "$1");
+          const normAiLeg = aiLeg.replace(/[^a-z0-9]/g, "").replace(/(.)\1+/g, "$1");
+          
+          if (!normNarr.includes(normQ) && !normLeg.includes(normQ) && !normAiLeg.includes(normQ)) {
+            return false;
+          }
+        } else {
+          return false;
+        }
+      }
     }
 
     // 2. Type filter
@@ -4112,6 +4143,16 @@ function getFilteredBankTransactions() {
 
     return true;
   });
+}
+
+function clearBankImportSearch() {
+  state.bankImportSearch = "";
+  state.bankImportPage = 1;
+  const searchInput = document.getElementById("bank-import-search-input");
+  if (searchInput) searchInput.value = "";
+  renderBankImportTableContainer();
+  updateQuickFilterCountBadge();
+  render();
 }
 
 function pushBankImportHistory() {
@@ -4649,13 +4690,29 @@ function renderBankTransactionsTable() {
 
   let rowsHtml = "";
   if (pageItems.length === 0) {
+    const isSearchActive = Boolean((state.bankImportSearch || "").trim());
     rowsHtml = `
       <tr>
-        <td colspan="10" class="p-12 text-center">
-          <div class="flex flex-col items-center justify-center space-y-2">
-            <span class="material-symbols-outlined text-outline/40 text-[36px]">filter_alt_off</span>
-            <p class="text-sm font-bold text-on-surface">No transactions match current filters</p>
-            <button class="text-xs text-primary font-bold hover:underline" onclick="state.bankImportSearch=''; state.bankImportFilterType='all'; state.bankImportFilterLedgerStatus='all'; state.bankImportFilterSendStatus='all'; state.bankImportMinAmount=''; state.bankImportMaxAmount=''; renderBankImportTableContainer();">Clear All Filters</button>
+        <td colspan="12" class="p-12 text-center">
+          <div class="flex flex-col items-center justify-center space-y-3 max-w-md mx-auto">
+            <div class="w-12 h-12 rounded-2xl bg-surface-container-high flex items-center justify-center text-outline">
+              <span class="material-symbols-outlined text-[28px]">search_off</span>
+            </div>
+            <div>
+              <p class="text-sm font-black text-on-surface">No transactions match current filters</p>
+              ${isSearchActive ? `
+                <p class="text-xs text-outline mt-1">Active search: <strong class="text-primary font-mono font-bold">"${escapeHtml(state.bankImportSearch)}"</strong> (${allTxns.length} total records in statement)</p>
+              ` : `
+                <p class="text-xs text-outline mt-1">Check active filters or search parameters</p>
+              `}
+            </div>
+            <button 
+              type="button"
+              class="px-5 py-2.5 rounded-xl bg-primary hover:brightness-110 active:scale-95 text-white text-xs font-black shadow-md shadow-primary/25 cursor-pointer flex items-center gap-1.5 transition-all mt-2" 
+              onclick="clearBankImportSearch()">
+              <span class="material-symbols-outlined text-[16px]">clear_all</span>
+              <span>Clear Filter &amp; Show All ${allTxns.length} Records</span>
+            </button>
           </div>
         </td>
       </tr>
@@ -4992,6 +5049,78 @@ function updateQuickFilterCountBadge() {
   }
 }
 
+
+async function reconcileBankImportWithLiveMasters() {
+  // 1. Fetch fresh masters list directly from server with cache busting
+  try {
+    const freshMasters = await api(`/api/masters?_t=${Date.now()}`);
+    if (freshMasters && freshMasters.masters) {
+      state.masters = freshMasters;
+    }
+  } catch (e) {
+    console.warn("Could not fetch fresh masters:", e);
+  }
+
+  const liveMasters = (state.masters?.masters || []).filter((m) => m.type === "ledger" || m.type === "gst_ledger");
+  const liveLedgerNamesLower = new Set(liveMasters.map((m) => (m.name || "").trim().toLowerCase()));
+
+  // 2. Re-evaluate all transactions in state.bankImportTransactions
+  const allTxns = state.bankImportTransactions || [];
+  let updatedAny = false;
+
+  for (const t of allTxns) {
+    // A) If assigned ledger was removed from TallyPrime, unassign it in real time so it disappears from the table
+    if (t.assigned_ledger && t.send_status !== "sent") {
+      const assignedLower = t.assigned_ledger.trim().toLowerCase();
+      if (!liveLedgerNamesLower.has(assignedLower)) {
+        t.assigned_ledger = "";
+        t.is_locked = 0;
+        updatedAny = true;
+      }
+    }
+
+    // B) Re-evaluate ai_is_existing flag against live Tally masters
+    if (t.ai_suggested_ledger) {
+      const sugLower = t.ai_suggested_ledger.trim().toLowerCase();
+      const nowExists = liveLedgerNamesLower.has(sugLower);
+      const newFlag = nowExists ? 1 : 0;
+      if (t.ai_is_existing !== newFlag) {
+        t.ai_is_existing = newFlag;
+        updatedAny = true;
+      }
+    }
+  }
+
+  // 3. Clear cached suggestion lookups
+  ledgerSuggestionCache.clear();
+  rowLedgerProblemsCache.clear();
+
+  // 4. Update Quick Replace dropdown and table
+  persistLastTask();
+  if (state.route === "bank_import") {
+    renderBankImportTableContainer();
+    render();
+  }
+}
+
+async function syncBankImportMasters() {
+  state.bankImportSyncBusy = true;
+  setNotice("🔄 Synchronizing live ledgers directly with TallyPrime...");
+  render();
+
+  try {
+    const res = await api("/api/tally/sync", { method: "POST" });
+    await refreshAll();
+    await reconcileBankImportWithLiveMasters();
+    setNotice(res.online ? "✅ Real-time sync complete! Ledgers & dropdowns updated with active TallyPrime data." : (res.message || "Sync queued on connector."));
+  } catch (err) {
+    setNotice("Sync notice: " + err.message);
+  } finally {
+    state.bankImportSyncBusy = false;
+    render();
+  }
+}
+
 function bankImportScreen() {
   const allBankTxns = state.bankImportTransactions || [];
   const aiExistingCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== 'sent').length;
@@ -5217,6 +5346,16 @@ function bankImportScreen() {
 
 
           <button 
+            type="button"
+            class="px-3.5 py-1.5 rounded-xl bg-surface-container border border-outline-variant/40 hover:bg-primary hover:text-white text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer shadow-sm ${state.bankImportSyncBusy ? 'opacity-50 cursor-not-allowed' : ''}"
+            onclick="syncBankImportMasters()"
+            ${state.bankImportSyncBusy ? 'disabled' : ''}
+            title="Refresh ledgers and dropdowns directly from TallyPrime">
+            <span class="material-symbols-outlined text-[16px] ${state.bankImportSyncBusy ? 'animate-spin text-primary' : ''}">sync</span>
+            <span>${state.bankImportSyncBusy ? 'Syncing...' : 'Sync Tally'}</span>
+          </button>
+
+          <button 
             class="px-3.5 py-1.5 rounded-xl border border-primary/40 bg-primary/10 text-xs font-bold hover:bg-primary hover:text-white text-primary flex items-center gap-1.5 transition-all"
             onclick="promptCreateLedger()">
             <span class="material-symbols-outlined text-[16px]">add_circle</span>
@@ -5232,11 +5371,21 @@ function bankImportScreen() {
           <span class="material-symbols-outlined absolute left-3 top-2.5 text-[18px] text-outline">search</span>
           <input 
             type="text" 
-            class="w-full pl-9 pr-3 py-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-xs text-on-surface focus:ring-1 focus:ring-primary shadow-inner"
-            placeholder="Search Narration (e.g. UPI, SHINE HAIR, NEFT, CASH)..."
+            id="bank-import-search-input"
+            class="w-full pl-9 pr-9 py-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-xs text-on-surface focus:ring-1 focus:ring-primary shadow-inner"
+            placeholder="Search Narration, Party, or AI Suggested Ledger (e.g. HUSA, MIDLAND, UPI)..."
             value="${escapeHtml(state.bankImportSearch || "")}"
-            oninput="state.bankImportSearch = this.value; renderBankImportTableContainer(); updateQuickFilterCountBadge();"
+            oninput="state.bankImportSearch = this.value; state.bankImportPage = 1; renderBankImportTableContainer(); updateQuickFilterCountBadge();"
           />
+          ${state.bankImportSearch ? `
+            <button 
+              type="button"
+              class="absolute right-2.5 top-2 text-outline hover:text-rose-500 transition-colors p-0.5 rounded-full cursor-pointer"
+              onclick="clearBankImportSearch()"
+              title="Clear search filter">
+              <span class="material-symbols-outlined text-[18px]">cancel</span>
+            </button>
+          ` : ''}
         </div>
 
         <!-- Type Filter -->
