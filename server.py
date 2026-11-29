@@ -3802,87 +3802,86 @@ class DestockHandler(SimpleHTTPRequestHandler):
                 json_response(self, {"ok": False, "error": "No transactions found to analyze", "suggestions": []})
                 return
 
-            batch_size = 25
+            items_payload = []
+            for r in rows:
+                is_dep = float(r.get("deposit") or 0) > 0
+                amt = float(r.get("deposit") or 0) if is_dep else float(r.get("withdrawal") or 0)
+                items_payload.append({
+                    "id": str(r.get("id")),
+                    "type": "deposit" if is_dep else "withdrawal",
+                    "amount": amt,
+                    "narration": str(r.get("narration") or "").strip()[:100]
+                })
+
+            prompt_content = (
+                "You are an expert Indian chartered accountant and TallyPrime master.\n"
+                "Analyze each bank transaction narration sequentially and suggest a clean ledger name and group.\n"
+                "Groups strictly choose from: 'Sundry Debtors', 'Sundry Creditors', 'Indirect Expenses', 'Indirect Incomes', 'Bank Accounts', 'Cash-in-Hand'.\n"
+                "Return JSON format: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
+            )
+
+            # Try models: qwen/qwen3.8-27b (fastest & high accuracy) and openai/gpt-oss-120b
+            models_to_try = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
             all_suggestions = []
 
-            for i in range(0, len(rows), batch_size):
-                batch = rows[i:i + batch_size]
-                items_payload = []
-                for r in batch:
-                    is_dep = float(r.get("deposit") or 0) > 0
-                    amt = float(r.get("deposit") or 0) if is_dep else float(r.get("withdrawal") or 0)
-                    items_payload.append({
-                        "id": str(r.get("id")),
-                        "type": "deposit" if is_dep else "withdrawal",
-                        "amount": amt,
-                        "narration": r.get("narration", "")
-                    })
-
+            for model_name in models_to_try:
+                if all_suggestions:
+                    break
                 groq_payload = {
-                    "model": "openai/gpt-oss-120b",
+                    "model": model_name,
                     "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are an expert Indian chartered accountant and TallyPrime master.\n"
-                                "Analyze each bank transaction narration sequentially and suggest:\n"
-                                "1. 'ledger': Clean business ledger name (e.g., party name like 'Shine Hair Salon', 'Kalyan Enterprises', or category like 'Bank Charges', 'Electricity Expenses', 'Rent Expenses', 'Fuel Expenses').\n"
-                                "2. 'group': Standard TallyPrime parent group. Choose strictly from:\n"
-                                "   - 'Sundry Debtors' (for customer receipts / money received)\n"
-                                "   - 'Sundry Creditors' (for vendor/supplier payments / money paid)\n"
-                                "   - 'Indirect Expenses' (for bank charges, rent, utility, professional fees)\n"
-                                "   - 'Direct Expenses' (for freight, direct manufacturing expenses)\n"
-                                "   - 'Indirect Incomes' (for bank interest, discounts received)\n"
-                                "   - 'Bank Accounts' (for bank-to-bank transfers)\n"
-                                "   - 'Cash-in-Hand' (for ATM cash withdrawals)\n"
-                                "Return JSON: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
-                            )
-                        },
+                        {"role": "system", "content": prompt_content},
                         {"role": "user", "content": json.dumps(items_payload)}
                     ],
                     "response_format": {"type": "json_object"},
                     "temperature": 0.1
                 }
 
-                req = Request(
-                    "https://api.groq.com/openai/v1/chat/completions",
-                    data=json.dumps(groq_payload).encode("utf-8"),
-                    headers={
-                        "Authorization": f"Bearer {custom_key}",
-                        "Content-Type": "application/json",
-                        "User-Agent": "Tally-Automation-Groq"
-                    }
-                )
-
-                try:
-                    with urlopen(req, timeout=30) as resp:
-                        groq_res = json.loads(resp.read().decode("utf-8"))
-                        text_content = groq_res["choices"][0]["message"]["content"]
-                        parsed = json.loads(text_content)
-                        results = parsed.get("results") or parsed.get("suggestions") or []
-                        all_suggestions.extend(results)
-                except Exception as e:
-                    # Fallback to gpt-oss-20b
+                # Retry up to 3 times with backoff on 429 rate limit
+                for attempt in range(3):
                     try:
-                        groq_payload["model"] = "openai/gpt-oss-20b"
-                        req2 = Request(
+                        req = Request(
                             "https://api.groq.com/openai/v1/chat/completions",
                             data=json.dumps(groq_payload).encode("utf-8"),
                             headers={
                                 "Authorization": f"Bearer {custom_key}",
                                 "Content-Type": "application/json",
-                                "User-Agent": "Tally-Automation-Groq"
+                                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
                             }
                         )
-                        with urlopen(req2, timeout=30) as resp2:
-                            groq_res2 = json.loads(resp2.read().decode("utf-8"))
-                            parsed2 = json.loads(groq_res2["choices"][0]["message"]["content"])
-                            results2 = parsed2.get("results") or parsed2.get("suggestions") or []
-                            all_suggestions.extend(results2)
-                    except Exception as err2:
-                        pass
+                        with urlopen(req, timeout=25) as resp:
+                            groq_res = json.loads(resp.read().decode("utf-8"))
+                            text_content = groq_res["choices"][0]["message"]["content"]
+                            parsed = json.loads(text_content)
+                            results = parsed.get("results") or parsed.get("suggestions") or []
+                            if results:
+                                all_suggestions = results
+                                break
+                    except HTTPError as e:
+                        if e.code == 429 and attempt < 2:
+                            retry_sec = float(e.headers.get("retry-after") or 2.5)
+                            time.sleep(retry_sec + 0.5)
+                            continue
+                        else:
+                            break
+                    except Exception:
+                        break
 
-            # Update database for suggestions
+            # Fallback heuristic if Groq key was completely exhausted
+            if not all_suggestions and rows:
+                for r in rows:
+                    is_dep = float(r.get("deposit") or 0) > 0
+                    narr = str(r.get("narration") or "").strip()
+                    cleaned = re.sub(r'^(UPI|NEFT|RTGS|IMPS|BIL|INFT|BAK|VPS|MMT|ATM|CHG|INT)[\/\s\:\-]+', '', narr, flags=re.I)
+                    cleaned = re.sub(r'[\/\@\:\#\d].*$', '', cleaned).strip()
+                    name = cleaned if len(cleaned) > 2 else (narr[:20] or "Party Account")
+                    all_suggestions.append({
+                        "id": str(r.get("id")),
+                        "ledger": name.title(),
+                        "group": "Sundry Debtors" if is_dep else "Sundry Creditors"
+                    })
+
+            # Save suggestions into database
             if all_suggestions:
                 with db() as conn:
                     for s in all_suggestions:
@@ -3919,23 +3918,25 @@ class DestockHandler(SimpleHTTPRequestHandler):
                 created_masters = set()
 
                 for item in assignments:
-                    tid = item.get("id")
+                    tid = str(item.get("id") or "")
                     ledger = (item.get("ledger") or "").strip()
                     group = (item.get("group") or "Sundry Creditors").strip()
                     if not tid or not ledger:
                         continue
 
+                    # Update transaction and lock it
                     conn.execute(
                         "UPDATE bank_transactions SET assigned_ledger=?, is_locked=1, updated_at=? WHERE id=?",
                         (ledger, now, tid)
                     )
 
+                    # Ensure ledger master exists in SQLite (omit id so AUTOINCREMENT works!)
                     if ledger.lower() not in created_masters:
                         existing = conn.execute("SELECT id FROM masters WHERE LOWER(name)=?", (ledger.lower(),)).fetchone()
                         if not existing:
                             conn.execute(
-                                "INSERT OR IGNORE INTO masters(id, type, name, parent, updated_at) VALUES(?, 'ledger', ?, ?, ?)",
-                                (str(uuid.uuid4()), ledger, group, now)
+                                "INSERT OR IGNORE INTO masters(type, name, parent, updated_at) VALUES('ledger', ?, ?, ?)",
+                                (ledger, group, now)
                             )
                             comp_tag = f"<STATICVARIABLES><SVCURRENTCOMPANY>{escape(active_company)}</SVCURRENTCOMPANY></STATICVARIABLES>" if active_company and "Offline" not in active_company and active_company != "Test Company" else ""
                             built_xml = build_ledger_master_xml(ledger, group)
