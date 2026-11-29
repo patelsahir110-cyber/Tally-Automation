@@ -10970,7 +10970,7 @@ function bankImportScreen() {
 
             class="w-full pl-9 pr-9 py-2 rounded-xl border border-outline-variant/40 bg-surface-container-low text-xs text-on-surface focus:ring-1 focus:ring-primary shadow-inner"
 
-            placeholder="Search Narration, Party, or AI Suggested Ledger (e.g. HUSA, MIDLAND, UPI)..."
+            placeholder="Search Narration, Party, or AI Suggested Ledger (e.g. Cash, UPI, Vendor)..."
 
             value="${escapeHtml(state.bankImportSearch || "")}"
 
@@ -18633,13 +18633,15 @@ function localClassifyNarration(narration, deposit, withdrawal) {
     "bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l",
     "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra",
     "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft",
-    "state", "india", "ltd", "pvt", "auto"
+    "state", "india", "ltd", "pvt", "auto", "hyderabad", "mumbai", "delhi", "chennai", "kolkata",
+    "bengaluru", "bangalore", "pune", "ahmedabad", "guntur", "midland", "andhra"
   ]);
 
   const STOPWORDS = new Set([
     "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
     "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
-    "andhra", "cash", "transfer", "ost", "ps", "wdl", "amt", "phone", "paytm", "gpay", "phonepe"
+    "andhra", "cash", "transfer", "ost", "ps", "wdl", "amt", "phone", "paytm", "gpay", "phonepe",
+    "hyderabad", "mumbai", "delhi", "chennai", "kolkata", "bengaluru", "pune", "ahmedabad", "guntur", "midland"
   ]);
 
   // 1. Cash / ATM / Contra (Strictly map to Cash-in-Hand)
@@ -18873,9 +18875,13 @@ async function runGroqAiAnalysis() {
         }
         for (const t of chunk) {
           if (map[String(t.id)]) {
-            t.ai_suggested_ledger = (map[String(t.id)].ledger || "").trim();
-            t.ai_suggested_group = (map[String(t.id)].group || "").trim();
-            t.ai_is_existing = map[String(t.id)].is_existing ? 1 : 0;
+            const s = map[String(t.id)];
+            t.ai_suggested_ledger = (s.ledger || "").trim();
+            t.ai_suggested_group = (s.group || "").trim();
+            t.ai_is_existing = s.is_existing ? 1 : 0;
+            t.ai_confidence = s.confidence || (s.is_existing ? "High" : "Medium");
+            t.ai_reason = s.reason || "";
+            t.ai_party = s.party || "";
           }
         }
       }
@@ -18890,6 +18896,7 @@ async function runGroqAiAnalysis() {
         t.ai_suggested_ledger = l;
         t.ai_suggested_group = g;
         t.ai_is_existing = isEx ? 1 : 0;
+        t.ai_confidence = isEx ? "High" : (l ? "Medium" : "Low");
       }
 
       // STRICT DEDUPLICATION: Check against running session pool
@@ -19043,7 +19050,7 @@ async function applyAllAiSuggestions(mode = "all") {
 
   } else if (mode === "new_only") {
 
-    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && !t.ai_is_existing && t.send_status !== "sent");
+    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && !t.ai_is_existing && t.ai_confidence !== "Low" && t.send_status !== "sent");
 
     if (withSuggestions.length === 0) {
 
@@ -19055,7 +19062,7 @@ async function applyAllAiSuggestions(mode = "all") {
 
   } else {
 
-    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.send_status !== "sent");
+    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.ai_confidence !== "Low" && t.send_status !== "sent");
 
     if (withSuggestions.length === 0) {
 
