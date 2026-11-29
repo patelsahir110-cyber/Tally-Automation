@@ -15286,543 +15286,252 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
 
+            session_pool = {}
+
             def extract_clean_ledger(narration, deposit, withdrawal, existing_ledgers):
-
                 n = str(narration or "").strip()
-
                 is_dep = float(deposit or 0) > 0
-
                 n_lower = n.lower()
 
-
-
                 BANNED_WORDS = {
-
                     "bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l",
-
                     "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra",
-
-                    "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft"
-
+                    "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft",
+                    "state", "india", "ltd", "pvt", "auto"
                 }
-
-
 
                 STOPWORDS = {
-
                     "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
-
                     "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
-
                     "andhra", "cash", "transfer", "ost", "ps", "wdl", "amt", "phone", "paytm", "gpay", "phonepe"
-
                 }
 
+                # 1. Cash / ATM / Contra (Strictly map to Cash-in-Hand)
+                if any(k in n_lower for k in ["atm cash", "cash wdl", "cash dispenser", "cash dep", "self wdl", "atm wdl", "cdm", "cash withdrawal", "self cheque"]):
+                    has_cash = any(ex.get("name", "").strip().lower() in ["cash", "cash-in-hand"] for ex in existing_ledgers)
+                    return {"ledger": "Cash", "group": "Cash-in-Hand", "is_existing": has_cash}
 
+                # 2. Inter-Bank Transfers (Contra)
+                if any(k in n_lower for k in ["transfer to ca", "transfer from ca", "to own a/c", "from own a/c", "self transfer", "ca to ca"]):
+                    return {"ledger": "Bank Accounts", "group": "Bank Accounts", "is_existing": False}
 
-                # 1. Match against legitimate existing Tally ledgers (excluding generic system/bank names)
+                # 3. Bank Charges (Indirect Expenses)
+                if any(k in n_lower for k in ["chg:", "charges", "sms alert", "service fee", "folio charges", "annual fee", "card fee", "debit card charges", "bounce", "inward return"]):
+                    has_chg = any(ex.get("name", "").strip().lower() == "bank charges" for ex in existing_ledgers)
+                    return {"ledger": "Bank Charges", "group": "Indirect Expenses", "is_existing": has_chg}
 
+                # 4. Bank Interest (Indirect Incomes)
+                if any(k in n_lower for k in ["int.pd", "interest received", "fd interest", "savings interest", "interest credited", "credit interest", "int:"]):
+                    has_int = any(ex.get("name", "").strip().lower() == "bank interest income" for ex in existing_ledgers)
+                    return {"ledger": "Bank Interest Income", "group": "Indirect Incomes", "is_existing": has_int}
+
+                # 5. Duties & Taxes
+                if any(k in n_lower for k in ["gst payment", "tds payment", "advance tax", "income tax", "challan", "commercial tax"]):
+                    return {"ledger": "Duties & Taxes", "group": "Duties & Taxes", "is_existing": False}
+
+                # 6. Specific Business & Indirect Expenses
+                if any(k in n_lower for k in ["electricity", "tsspdcl", "bescom", "tneb", "power bill"]):
+                    return {"ledger": "Electricity Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["swiggy", "zomato", "restaurant", "dining", "food", "cafe", "baker"]):
+                    return {"ledger": "Food & Refreshment Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["airtel", "jio", "vodafone", "vi ", "broadband", "bsnl", "act corp", "telephone"]):
+                    return {"ledger": "Telephone & Internet Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["petrol", "fuel", "diesel", "hpcl", "bpcl", "iocl", "filling station"]):
+                    return {"ledger": "Fuel & Conveyance Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["rent ", "rent/", "office rent", "maintenance charges"]):
+                    return {"ledger": "Rent Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["audit fee", "consultancy", "professional fee", "legal fee", "ca fee"]):
+                    return {"ledger": "Professional & Legal Fees", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["/car", "car payment", "car washing", "motorbath", "vehicle service"]):
+                    return {"ledger": "Vehicle Running Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["aws", "google cloud", "microsoft", "zoho", "canva", "github", "adobe"]):
+                    return {"ledger": "Software Subscriptions", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["salary", "salaries", "wages", "payroll", "staff salary"]):
+                    return {"ledger": "Salary & Wages", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["loan payment", "emi ", "bajaj finance", "chola", "hdb"]):
+                    return {"ledger": "Loan Repayment", "group": "Loans & Advances", "is_existing": False}
+
+                # 7. Match against legitimate existing Tally ledgers (excluding generic system/bank names and numeric strings)
                 for ex in existing_ledgers:
-
                     ex_name = ex.get("name", "").strip()
-
                     ex_lower = ex_name.lower()
-
                     if ex_lower in BANNED_WORDS or len(ex_lower) < 4 or re.search(r'\d{4,}', ex_lower) or ex_name.startswith("/"):
-
                         continue
-
                     pattern = r'\b' + re.escape(ex_lower) + r'\b'
-
                     if re.search(pattern, n_lower):
-
                         return {
-
                             "ledger": ex_name,
-
                             "group": ex.get("parent") or ("Sundry Debtors" if is_dep else "Sundry Creditors"),
-
                             "is_existing": True
-
                         }
 
+                # 8. Check session pool for party extracted earlier in same statement
+                def pool_lookup(cand_name, group_name):
+                    norm = re.sub(r'[^a-z0-9]', '', cand_name.lower())
+                    if not norm:
+                        return None
+                    if norm in session_pool:
+                        return session_pool[norm]
+                    # Check if matches any existing Tally master
+                    for ex in existing_ledgers:
+                        ex_n = ex.get("name", "").strip()
+                        if ex_n.lower() not in BANNED_WORDS and not re.search(r'\d{4,}', ex_n) and not ex_n.startswith("/"):
+                            ex_norm = re.sub(r'[^a-z0-9]', '', ex_n.lower())
+                            if ex_norm == norm:
+                                res = {"ledger": ex_n, "group": ex.get("parent") or group_name, "is_existing": True}
+                                session_pool[norm] = res
+                                return res
+                    res = {"ledger": cand_name, "group": group_name, "is_existing": False}
+                    session_pool[norm] = res
+                    return res
 
-
-                # 2. Standard accounting categories
-
-                if any(k in n_lower for k in ["chg:", "charges", "sms alert", "service fee", "folio charges", "annual fee", "card fee"]):
-
-                    return {"ledger": "Bank Charges", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["int.pd", "interest received", "fd interest", "int:"]):
-
-                    return {"ledger": "Bank Interest Income", "group": "Indirect Incomes", "is_existing": False}
-
-                if any(k in n_lower for k in ["atm cash", "cash wdl", "cash dispenser", "cash dep", "self wdl", "atm wdl"]):
-
-                    return {"ledger": "Cash-in-Hand", "group": "Cash-in-Hand", "is_existing": False}
-
-                if any(k in n_lower for k in ["electricity", "tsspdcl", "bescom", "tneb", "power bill"]):
-
-                    return {"ledger": "Electricity Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["swiggy", "zomato", "restaurant", "dining", "food", "cafe", "baker"]):
-
-                    return {"ledger": "Food & Refreshment Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["airtel", "jio", "vodafone", "vi ", "broadband", "bsnl", "telephone"]):
-
-                    return {"ledger": "Telephone & Internet Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["petrol", "fuel", "diesel", "hpcl", "bpcl", "iocl", "filling station"]):
-
-                    return {"ledger": "Fuel & Conveyance Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["rent ", "rent/"]):
-
-                    return {"ledger": "Rent Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["audit fee", "consultancy", "professional fee", "legal fee"]):
-
-                    return {"ledger": "Professional & Legal Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-                if any(k in n_lower for k in ["car washing", "motorbath", "vehicle service"]):
-
-                    return {"ledger": "Vehicle Maintenance Expenses", "group": "Indirect Expenses", "is_existing": False}
-
-
-
-                # 3. Extract from UPI handle: user@bank (strip digits)
-
+                # 9. Extract from UPI handle: user@bank (strip digits & symbols)
                 upi_match = re.search(r'([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak|o)', n, re.I)
-
                 if upi_match:
-
                     raw_handle = upi_match.group(1)
-
                     cleaned = re.sub(r'\d+', ' ', raw_handle)
-
                     cleaned = re.sub(r'[_\.\-]+', ' ', cleaned).strip()
-
                     handle_words = [w for w in cleaned.split() if w.lower() not in STOPWORDS and len(w) >= 2]
-
                     if handle_words:
-
                         candidate_name = " ".join(handle_words).title()[:30]
+                        res = pool_lookup(candidate_name, "Sundry Debtors" if is_dep else "Sundry Creditors")
+                        if res:
+                            return res
 
-                        for ex in existing_ledgers:
-
-                            ex_n = ex.get("name", "").strip()
-
-                            if ex_n.lower() not in BANNED_WORDS and ex_n.lower() == candidate_name.lower():
-
-                                return {"ledger": ex_n, "group": ex.get("parent") or ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": True}
-
-                        return {"ledger": candidate_name, "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
-
-
-
-                # 4. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
-
+                # 10. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
                 parts = [p.strip() for p in re.split(r'[\/\|\:]+', n) if p.strip()]
-
                 candidate_words = []
-
                 for p in parts:
-
-                    if re.search(r'^\d+$', p) or len(re.findall(r'\d', p)) >= 4:
-
+                    if re.search(r'^\d+$', p) or len(re.findall(r'\d', p)) >= 4 or p.startswith("/"):
                         continue
-
                     p_clean = re.sub(r'[\d\.\@\-\_]+', ' ', p).strip()
-
                     words = [w for w in p_clean.split() if w.lower() not in STOPWORDS and len(w) >= 3]
-
                     if words:
-
                         candidate_words.append(" ".join(words))
 
-
-
                 if candidate_words:
-
                     best_word = candidate_words[-1] if len(candidate_words) > 1 and len(candidate_words[-1]) >= 3 else candidate_words[0]
-
                     name = best_word.title()
-
+                    suffix = "Customer" if is_dep else "Vendor"
                     if name.lower() in ["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"]:
-
-                        name = f"{name} {'Customer' if is_dep else 'Vendor'}"
-
+                        name = f"{name} {suffix}"
                     candidate_name = name[:30]
+                    res = pool_lookup(candidate_name, "Sundry Debtors" if is_dep else "Sundry Creditors")
+                    if res:
+                        return res
 
-                    for ex in existing_ledgers:
-
-                        ex_n = ex.get("name", "").strip()
-
-                        if ex_n.lower() not in BANNED_WORDS and ex_n.lower() == candidate_name.lower():
-
-                            return {"ledger": ex_n, "group": ex.get("parent") or ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": True}
-
-                    return {"ledger": candidate_name, "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
-
-
-
-                # 5. General alphabetic fallback
-
+                # 11. General alphabetic fallback
                 alpha_words = re.findall(r'[a-zA-Z]{3,}', n)
-
                 valid_words = [w for w in alpha_words if w.lower() not in STOPWORDS]
-
                 if valid_words:
-
                     name = " ".join(valid_words[:2]).title()
-
+                    suffix = "Customer" if is_dep else "Vendor"
                     if name.lower() in ["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur"]:
-
-                        name = f"{name} {'Customer' if is_dep else 'Vendor'}"
-
+                        name = f"{name} {suffix}"
                     candidate_name = name[:30]
+                    res = pool_lookup(candidate_name, "Sundry Debtors" if is_dep else "Sundry Creditors")
+                    if res:
+                        return res
 
-                    for ex in existing_ledgers:
-
-                        ex_n = ex.get("name", "").strip()
-
-                        if ex_n.lower() not in BANNED_WORDS and ex_n.lower() == candidate_name.lower():
-
-                            return {"ledger": ex_n, "group": ex.get("parent") or ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": True}
-
-                    return {"ledger": candidate_name, "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
-
-
-
-                return {"ledger": ("Customer Account" if is_dep else "Vendor Account"), "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
-
-
-
-
-
-
-
-
+                fallback_name = "Customer Account" if is_dep else "Vendor Account"
+                return pool_lookup(fallback_name, "Sundry Debtors" if is_dep else "Sundry Creditors")
 
             # Pre-classify every transaction
-
-
-
             suggestions_map = {}
-
-
-
             for r in rows:
-
-
-
                 tid = str(r.get("id"))
-
-
-
                 info = extract_clean_ledger(r.get("narration"), r.get("deposit"), r.get("withdrawal"), existing_masters)
-
-
-
                 suggestions_map[tid] = {
-
-
-
                     "id": tid,
-
-
-
                     "ledger": info["ledger"],
-
-
-
                     "group": info["group"],
-
-
-
                     "is_existing": 1 if info["is_existing"] else 0
-
-
-
                 }
 
-
-
-
-
-
-
-            # Enhance with Groq AI if key is provided
-
-
-
+            # Enhance with Groq AI if key is provided (PROCESS ALL ROWS, NO [:15] TRUNCATION)
             if custom_key:
-
-
-
                 items_payload = []
-
-
-
-                for r in rows[:15]:
-
-
-
+                for r in rows:
                     is_dep = float(r.get("deposit") or 0) > 0
-
-
-
                     items_payload.append({
-
-
-
                         "id": str(r.get("id")),
-
-
-
                         "type": "deposit" if is_dep else "withdrawal",
-
-
-
-                        "narration": str(r.get("narration") or "").strip()[:80]
-
-
-
+                        "narration": str(r.get("narration") or "").strip()[:90]
                     })
 
-
-
-
-
-
-
                 prompt_content = (
-
-                    "You are an elite Indian Chartered Accountant AI specialized in decoding messy, truncated, and cryptic Indian bank statement narrations.\n\n"
-
-                    "YOUR MISSION:\n"
-
-                    "Extract the true commercial counterpart (Vendor, Customer, Firm, Merchant, or Service Provider) or accounting category from each raw narration.\n\n"
-
-                    "RULES FOR MAXIMUM ACCURACY:\n"
-
-                    "1. NEVER output generic bank names ('Bank', 'HDFC', 'SBI', 'Axis Bank', 'Andhra Bank', 'ICICI', 'Kotak'), reference codes, or generic terms ('UPI', 'NEFT', 'IMPS', 'BAK', 'VPS', 'BIL', 'INFT', 'Ref').\n"
-
-                    "2. NEVER output numbers, timestamps, dates, or UTR/RRN numbers (e.g. NEVER output '008706262347', '020201563824', '31-12-2019', '91461518094').\n"
-
-                    "3. For messy UPI transfers:\n"
-
-                    "   - If UPI handle exists (e.g. 'harishguduri86@', 'dismantlingteam@', 'naronder66667@o', 'vikranthpatel@o'): strip trailing numbers/symbols and extract the real person/firm name ('Harish Guduri', 'Dismantling Team', 'Naronder', 'Vikranth Patel').\n"
-
-                    "   - If person or business name is present before UPI (e.g. 'CH SRINIVAS RED', 'EVER CARS INDIA', 'MIDLAND', 'Saakshi'): extract that specific party name.\n"
-
-                    "4. For Interest credits ('Int.Pd:31-12-2019...', 'Interest Credited'): output 'Bank Interest Income' (Indirect Incomes).\n"
-
-                    "5. For Bank charges ('SMS alert', 'service charges', 'chg:', 'annual fee'): output 'Bank Charges' (Indirect Expenses).\n"
-
-                    "6. For Cash withdrawals/deposits ('ATM WDL', 'Cash WDL', 'CDM', 'Self WDL'): output 'Cash-in-Hand' (Cash-in-Hand).\n"
-
-                    "7. If only a city/location is identifiable (e.g. '/HYDERABAD', '/GUNTUR'): output '[City] Vendor' (for withdrawal) or '[City] Customer' (for deposit). E.g. 'Hyderabad Vendor' or 'Guntur Customer'.\n"
-
-                    "8. Group classification:\n"
-
-                    "   - Money received (deposit > 0): 'Sundry Debtors' (unless interest -> 'Indirect Incomes')\n"
-
-                    "   - Money paid (withdrawal > 0): 'Sundry Creditors' (unless expense -> 'Indirect Expenses')\n\n"
-
+                    "You are an elite Indian Chartered Accountant AI specialized in decoding bank statement narrations for TallyPrime.\n\n"
+                    "RULES FOR ZERO DUPLICATES & MAXIMUM ACCURACY:\n"
+                    "1. STRICT DEDUPLICATION: If the same party or company name appears across multiple records, output the EXACT SAME standardized ledger name.\n"
+                    "2. NEVER output numbers, timestamps, dates, or reference codes (e.g. NEVER output '/201905262125...', '008706262347', '31-12-2019').\n"
+                    "3. NEVER output generic bank names ('Bank', 'HDFC', 'SBI', 'Axis Bank', 'Andhra Bank', 'ICICI', 'Kotak', 'Of I', 'BAK', 'State').\n"
+                    "4. Cash / Contra: For ATM withdrawals, Cash WDL, CDM, or Cash deposits, output ledger: 'Cash', group: 'Cash-in-Hand'.\n"
+                    "5. Bank Charges: For SMS alerts, folio, service charges, debit card fees, output ledger: 'Bank Charges', group: 'Indirect Expenses'.\n"
+                    "6. Bank Interest: For interest received/credited, Int.Pd, output ledger: 'Bank Interest Income', group: 'Indirect Incomes'.\n"
+                    "7. Taxes: For GST, TDS, advance tax, challans, output ledger: 'Duties & Taxes', group: 'Duties & Taxes'.\n"
+                    "8. Standard Expenses: Fuel (Fuel & Conveyance Expenses), Electricity (Electricity Expenses), Food/Swiggy (Food & Refreshment Expenses), Rent (Rent Expenses), Phone/Jio/Airtel (Telephone & Internet Expenses), Software/Cloud (Software Subscriptions), Salary (Salary & Wages).\n"
+                    "9. Parties (UPI / NEFT / IMPS): Extract the clean commercial person or vendor/customer name (e.g. 'Harish Guduri', 'Suresh Laya', 'Midland', 'Evercars India Pvt Ltd', 'Saakshi', 'Santhosh Lone').\n"
+                    "10. Group classification:\n"
+                    "   - Money received (deposit > 0): 'Sundry Debtors' (unless interest -> 'Indirect Incomes' or cash -> 'Cash-in-Hand')\n"
+                    "   - Money paid (withdrawal > 0): 'Sundry Creditors' (unless expense -> 'Indirect Expenses' or cash -> 'Cash-in-Hand')\n\n"
                     "Return strictly JSON: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
-
                 )
 
-
-
-
-
-
-
                 for model_name in ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]:
-
-
-
                     try:
-
-
-
                         groq_payload = {
-
-
-
                             "model": model_name,
-
-
-
                             "messages": [
-
-
-
                                 {"role": "system", "content": prompt_content},
-
-
-
                                 {"role": "user", "content": json.dumps(items_payload)}
-
-
-
                             ],
-
-
-
                             "response_format": {"type": "json_object"},
-
-
-
                             "temperature": 0.0
-
-
-
                         }
-
-
-
                         req = Request(
-
-
-
                             "https://api.groq.com/openai/v1/chat/completions",
-
-
-
                             data=json.dumps(groq_payload).encode("utf-8"),
-
-
-
                             headers={
-
-
-
                                 "Authorization": f"Bearer {custom_key}",
-
-
-
                                 "Content-Type": "application/json",
-
-
-
                                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
-
-
-
                             }
-
-
-
                         )
-
-
-
                         with urlopen(req, timeout=15) as resp:
-
-
-
                             groq_res = json.loads(resp.read().decode("utf-8"))
-
-
-
                             parsed = json.loads(groq_res["choices"][0]["message"]["content"])
-
-
-
                             results = parsed.get("results") or parsed.get("suggestions") or []
-
-
-
                             for item in results:
-
-
-
                                 tid = str(item.get("id") or "")
-
-
-
                                 raw_l = str(item.get("ledger") or "").strip()
-
-
-
-                                # Clean any digits from raw_l
-
-
-
+                                # Clean any digits or slashes from raw_l
                                 clean_l = re.sub(r'[\d\/\@\:\#\_\-]+', ' ', raw_l).strip()
-
-
-
                                 if clean_l and len(clean_l) >= 2 and not re.match(r'^\d+$', clean_l):
-
-
-
                                     if tid in suggestions_map:
-
-
-
-                                        # Check if matches existing Tally master
-
-
-
+                                        norm = re.sub(r'[^a-z0-9]', '', clean_l.lower())
                                         BANNED_EX = {"bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l", "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra", "of i", "bak", "upi", "neft", "rtgs", "imps", "vps"}
-
+                                        # 1. Check existing Tally masters
                                         matched_ex = next((ex for ex in existing_masters if ex.get("name", "").lower() == clean_l.lower() and ex.get("name", "").lower() not in BANNED_EX and not re.search(r'\d{4,}', ex.get("name", "")) and not ex.get("name", "").startswith("/")), None)
-
-
-
                                         if matched_ex:
-
-
-
                                             suggestions_map[tid]["ledger"] = matched_ex["name"]
-
-
-
                                             suggestions_map[tid]["group"] = matched_ex.get("parent") or suggestions_map[tid]["group"]
-
-
-
                                             suggestions_map[tid]["is_existing"] = 1
-
-
-
+                                            session_pool[norm] = suggestions_map[tid]
+                                        elif norm in session_pool:
+                                            # 2. Check session pool for deduplication
+                                            pooled = session_pool[norm]
+                                            suggestions_map[tid]["ledger"] = pooled["ledger"]
+                                            suggestions_map[tid]["group"] = pooled.get("group") or suggestions_map[tid]["group"]
+                                            suggestions_map[tid]["is_existing"] = 1 if pooled.get("is_existing") else 0
                                         else:
-
-
-
-                                            suggestions_map[tid]["ledger"] = clean_l[:30].title()
-
-
-
+                                            cand_title = clean_l[:30].title()
+                                            suggestions_map[tid]["ledger"] = cand_title
                                             if item.get("group"):
-
-
-
                                                 suggestions_map[tid]["group"] = item.get("group").strip()
-
-
-
+                                            session_pool[norm] = suggestions_map[tid]
                             break
-
-
-
                     except Exception:
-
-
-
                         continue
-
-
-
-
-
-
 
             all_suggestions = list(suggestions_map.values())
 
