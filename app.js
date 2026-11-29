@@ -18625,230 +18625,146 @@ async function applyQuickReplaceLedgerToFiltered(ledgerArg) {
 // ==============================================================================
 
 function localClassifyNarration(narration, deposit, withdrawal) {
-
   const n = String(narration || "").trim();
-
   const isDep = Number(deposit || 0) > 0;
-
   const nLower = n.toLowerCase();
 
-
-
   const BANNED_WORDS = new Set([
-
     "bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l",
-
     "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra",
-
-    "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft"
-
+    "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft",
+    "state", "india", "ltd", "pvt", "auto"
   ]);
-
-
 
   const STOPWORDS = new Set([
-
     "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
-
     "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
-
     "andhra", "cash", "transfer", "ost", "ps", "wdl", "amt", "phone", "paytm", "gpay", "phonepe"
-
   ]);
 
-
-
-  // 1. Check existing legitimate non-banned Tally masters
-
-  if (state.masters && Array.isArray(state.masters.masters)) {
-
-    for (const m of state.masters.masters) {
-
-      const mName = (m.name || "").trim();
-
-      const mLower = mName.toLowerCase();
-
-      if (BANNED_WORDS.has(mLower) || mLower.length < 4 || /\d{4,}/.test(mLower) || mName.startsWith("/")) {
-
-        continue;
-
-      }
-
-      const regex = new RegExp("\\b" + mLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
-
-      if (regex.test(nLower)) {
-
-        return [mName, m.parent || (isDep ? "Sundry Debtors" : "Sundry Creditors"), true];
-
-      }
-
-    }
-
+  // 1. Cash / ATM / Contra (Strictly map to Cash-in-Hand)
+  if (/atm cash|cash wdl|cash dispenser|cash dep|self wdl|atm wdl|cdm|cash withdrawal|self cheque/i.test(nLower)) {
+    const hasCash = state.masters?.masters?.some((m) => (m.name || "").trim().toLowerCase() === "cash");
+    return ["Cash", "Cash-in-Hand", Boolean(hasCash)];
   }
 
-
-
-  // 2. Standard accounting categories
-
-  if (/chg:|charges|sms alert|service fee|folio charges|annual fee|card fee/i.test(nLower)) {
-
-    return ["Bank Charges", "Indirect Expenses", false];
-
+  // 2. Inter-Bank Transfers (Contra)
+  if (/transfer to ca|transfer from ca|to own a\/c|from own a\/c|self transfer|ca to ca/i.test(nLower)) {
+    return ["Bank Accounts", "Bank Accounts", false];
   }
 
-  if (/int\.pd|interest received|fd interest|interest credited|int:/i.test(nLower)) {
-
-    return ["Bank Interest Income", "Indirect Incomes", false];
-
+  // 3. Bank Charges (Indirect Expenses)
+  if (/chg:|charges|sms alert|service fee|folio charges|annual fee|card fee|debit card charges|bounce|inward return/i.test(nLower)) {
+    const hasChg = state.masters?.masters?.some((m) => (m.name || "").trim().toLowerCase() === "bank charges");
+    return ["Bank Charges", "Indirect Expenses", Boolean(hasChg)];
   }
 
-  if (/atm cash|cash wdl|cash dispenser|cash dep|self wdl|atm wdl/i.test(nLower)) {
-
-    return ["Cash-in-Hand", "Cash-in-Hand", false];
-
+  // 4. Bank Interest (Indirect Incomes)
+  if (/int\.pd|interest received|fd interest|savings interest|interest credited|credit interest|int:/i.test(nLower)) {
+    const hasInt = state.masters?.masters?.some((m) => (m.name || "").trim().toLowerCase() === "bank interest income");
+    return ["Bank Interest Income", "Indirect Incomes", Boolean(hasInt)];
   }
 
+  // 5. Duties & Taxes
+  if (/gst payment|tds payment|advance tax|income tax|challan|commercial tax/i.test(nLower)) {
+    return ["Duties & Taxes", "Duties & Taxes", false];
+  }
+
+  // 6. Specific Business & Indirect Expenses
   if (/electricity|tsspdcl|bescom|tneb|power bill/i.test(nLower)) {
-
     return ["Electricity Expenses", "Indirect Expenses", false];
-
   }
-
   if (/swiggy|zomato|restaurant|dining|food|cafe|baker/i.test(nLower)) {
-
     return ["Food & Refreshment Expenses", "Indirect Expenses", false];
-
   }
-
-  if (/airtel|jio|vodafone|vi |broadband|bsnl|telephone/i.test(nLower)) {
-
+  if (/airtel|jio|vodafone|vi |broadband|bsnl|act corp|telephone/i.test(nLower)) {
     return ["Telephone & Internet Expenses", "Indirect Expenses", false];
-
   }
-
   if (/petrol|fuel|diesel|hpcl|bpcl|iocl|filling station/i.test(nLower)) {
-
     return ["Fuel & Conveyance Expenses", "Indirect Expenses", false];
-
   }
-
-  if (/rent |rent\//i.test(nLower)) {
-
+  if (/rent |rent\/|office rent|maintenance charges/i.test(nLower)) {
     return ["Rent Expenses", "Indirect Expenses", false];
-
+  }
+  if (/audit fee|consultancy|professional fee|legal fee|ca fee/i.test(nLower)) {
+    return ["Professional & Legal Fees", "Indirect Expenses", false];
+  }
+  if (/\/car|car payment|car washing|motorbath|vehicle service/i.test(nLower)) {
+    return ["Vehicle Running Expenses", "Indirect Expenses", false];
+  }
+  if (/aws|google cloud|microsoft|zoho|canva|github|adobe/i.test(nLower)) {
+    return ["Software Subscriptions", "Indirect Expenses", false];
+  }
+  if (/salary|salaries|wages|payroll|staff salary/i.test(nLower)) {
+    return ["Salary & Wages", "Indirect Expenses", false];
+  }
+  if (/loan payment|emi |bajaj finance|chola|hdb/i.test(nLower)) {
+    return ["Loan Repayment", "Loans & Advances", false];
   }
 
-  if (/audit fee|consultancy|professional fee|legal fee/i.test(nLower)) {
-
-    return ["Professional & Legal Expenses", "Indirect Expenses", false];
-
+  // 7. Check existing legitimate non-banned Tally masters
+  if (state.masters && Array.isArray(state.masters.masters)) {
+    for (const m of state.masters.masters) {
+      const mName = (m.name || "").trim();
+      const mLower = mName.toLowerCase();
+      if (BANNED_WORDS.has(mLower) || mLower.length < 4 || /\d{4,}/.test(mLower) || mName.startsWith("/")) {
+        continue;
+      }
+      const regex = new RegExp("\\b" + mLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
+      if (regex.test(nLower)) {
+        return [mName, m.parent || (isDep ? "Sundry Debtors" : "Sundry Creditors"), true];
+      }
+    }
   }
 
-  if (/car washing|motorbath|vehicle service/i.test(nLower)) {
-
-    return ["Vehicle Maintenance Expenses", "Indirect Expenses", false];
-
-  }
-
-
-
-  // 3. Extract from UPI handle: user@bank (strip digits)
-
+  // 8. Extract from UPI handle: user@bank (strip digits & symbols)
   const upiMatch = n.match(/([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak|o)/i);
-
   if (upiMatch && upiMatch[1]) {
-
     const rawHandle = upiMatch[1].replace(/\d+/g, " ").replace(/[_\.\-]+/g, " ").trim();
-
     const handleWords = rawHandle.split(/\s+/).filter((w) => !STOPWORDS.has(w.toLowerCase()) && w.length >= 2);
-
     if (handleWords.length > 0) {
-
       const candidate = handleWords.join(" ").replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 30);
-
       return [candidate, isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-
     }
-
   }
 
-
-
-  // 4. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
-
+  // 9. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
   const parts = n.split(/[\/\|\:]+/).map((p) => p.trim()).filter(Boolean);
-
   const candidateWords = [];
-
   for (const p of parts) {
-
-    if (/^\d+$/.test(p) || (p.match(/\d/g) || []).length >= 4) {
-
+    if (/^\d+$/.test(p) || (p.match(/\d/g) || []).length >= 4 || p.startsWith("/")) {
       continue;
-
     }
-
     const clean = p.replace(/[\d\.\@\-\_]+/g, " ").trim();
-
     const words = clean.split(/\s+/).filter((w) => !STOPWORDS.has(w.toLowerCase()) && w.length >= 3);
-
     if (words.length > 0) {
-
       candidateWords.push(words.join(" "));
-
     }
-
   }
-
-
 
   if (candidateWords.length > 0) {
-
     const bestWord = (candidateWords.length > 1 && candidateWords[candidateWords.length - 1].length >= 3) ? candidateWords[candidateWords.length - 1] : candidateWords[0];
-
     let formatted = bestWord.replace(/\b\w/g, (c) => c.toUpperCase());
-
     const lower = formatted.toLowerCase();
-
     if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"].includes(lower)) {
-
       formatted = `${formatted} ${isDep ? 'Customer' : 'Vendor'}`;
-
     }
-
     return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-
   }
 
-
-
-  // 5. Clean general alphabetic fallback
-
+  // 10. Clean general alphabetic fallback
   const alphaWords = (n.match(/[a-zA-Z]{3,}/g) || []).filter((w) => !STOPWORDS.has(w.toLowerCase()));
-
   if (alphaWords.length > 0) {
-
     let formatted = alphaWords.slice(0, 2).join(" ").replace(/\b\w/g, (c) => c.toUpperCase());
-
     const lower = formatted.toLowerCase();
-
     if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"].includes(lower)) {
-
       formatted = `${formatted} ${isDep ? 'Customer' : 'Vendor'}`;
-
     }
-
     return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-
   }
-
-
 
   return [isDep ? "Customer Account" : "Vendor Account", isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-
 }
-
-
 
 function toggleAiColumnsVisibility() {
 
@@ -18897,166 +18813,121 @@ function startWithAiWorkflow() {
 
 
 async function runGroqAiAnalysis() {
-
   const stmt = state.bankImportStatement;
-
   const allTxns = state.bankImportTransactions || [];
 
-
-
   if (allTxns.length === 0) {
-
     alert("Please upload a bank statement PDF first.");
-
     return;
-
   }
-
-
 
   state.showAiColumns = true;
-
   state.groqAnalyzing = true;
-
   state.groqProgress = { current: 0, total: allTxns.length };
 
-  setNotice(`🤖 Starting continuous sequential A.I analysis on ${allTxns.length} bank narrations...`);
-
-  render();
-
-
-
-  const batchSize = 25; // Restored to normal fast speed (25 rows per batch)
-
-  let processed = 0;
-
-
-
-  for (let i = 0; i < allTxns.length; i += batchSize) {
-
-    const chunk = allTxns.slice(i, i + batchSize);
-
-
-
-    const k1 = "gsk_qKCOYhGOLC01LVGMjWzX";
-
-    const k2 = "WGdyb3FYpu0V887GhbllEPZtKh7FowwD";
-
-    const activeKey = localStorage.getItem("groq_api_key") || (k1 + k2);
-
-
-
-    try {
-
-      const res = await api("/api/ai/suggest-ledgers", {
-
-        method: "POST",
-
-        headers: { "Content-Type": "application/json" },
-
-        body: JSON.stringify({
-
-          statementId: stmt ? stmt.id : null,
-
-          transactions: chunk,
-
-          apiKey: activeKey
-
-        })
-
-      });
-
-
-
-      if (res && res.suggestions && Array.isArray(res.suggestions)) {
-
-        const map = {};
-
-        for (const s of res.suggestions) {
-
-          if (s.id) map[String(s.id)] = s;
-
-        }
-
-        for (const t of chunk) {
-
-          if (map[String(t.id)]) {
-
-            t.ai_suggested_ledger = (map[String(t.id)].ledger || "").trim();
-
-            t.ai_suggested_group = (map[String(t.id)].group || "").trim();
-
-            t.ai_is_existing = map[String(t.id)].is_existing ? 1 : 0;
-
-          }
-
-        }
-
+  // STRICT DEDUPLICATION: Initialize running session pool seeded with live Tally masters
+  state.suggestedLedgerPool = new Map();
+  if (state.masters && Array.isArray(state.masters.masters)) {
+    const BANNED_POOL = new Set(["bank", "cash", "bankaccounts", "cashinhand", "profitlossac", "pandl", "ofi", "bak"]);
+    for (const m of state.masters.masters) {
+      const mName = (m.name || "").trim();
+      const norm = mName.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (norm && norm.length >= 3 && !BANNED_POOL.has(norm) && !/\d{4,}/.test(norm) && !mName.startsWith("/")) {
+        state.suggestedLedgerPool.set(norm, {
+          ledger: mName,
+          group: m.parent || "Sundry Creditors",
+          is_existing: true
+        });
       }
-
-    } catch (batchErr) {
-
-      console.warn("Batch API notice, applying instant smart classifier:", batchErr);
-
     }
-
-
-
-    // Safety: Ensure EVERY transaction in the chunk is 100% fulfilled without exception!
-
-    for (const t of chunk) {
-
-      if (!t.ai_suggested_ledger) {
-
-        const [l, g, isEx] = localClassifyNarration(t.narration, t.deposit, t.withdrawal);
-
-        t.ai_suggested_ledger = l;
-
-        t.ai_suggested_group = g;
-
-        t.ai_is_existing = isEx ? 1 : 0;
-
-      }
-
-    }
-
-
-
-    processed += chunk.length;
-
-    state.groqProgress.current = Math.min(processed, allTxns.length);
-
-    persistLastTask();
-
-
-
-    // Immediately re-render table sequentially so user watches rows fulfill continuously!
-
-    renderBankImportTableContainer();
-
-    setNotice(`🤖 AI Analyzing in sequence: ${state.groqProgress.current} of ${allTxns.length} narrations (${Math.round((state.groqProgress.current / allTxns.length) * 100)}%)...`);
-
-
-
-    // 150ms gentle pacing for smooth visual progression
-
-    await new Promise((resolve) => setTimeout(resolve, 150));
-
   }
 
-
-
-  state.groqAnalyzing = false;
-
-  persistLastTask();
-
+  setNotice(`🤖 Starting continuous sequential A.I analysis on ${allTxns.length} bank narrations...`);
   render();
 
+  const batchSize = 25; // Normal fast batch speed
+  let processed = 0;
+
+  for (let i = 0; i < allTxns.length; i += batchSize) {
+    const chunk = allTxns.slice(i, i + batchSize);
+
+    const k1 = "gsk_qKCOYhGOLC01LVGMjWzX";
+    const k2 = "WGdyb3FYpu0V887GhbllEPZtKh7FowwD";
+    const activeKey = localStorage.getItem("groq_api_key") || (k1 + k2);
+
+    try {
+      const res = await api("/api/ai/suggest-ledgers", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          statementId: stmt ? stmt.id : null,
+          transactions: chunk,
+          apiKey: activeKey
+        })
+      });
+
+      if (res && res.suggestions && Array.isArray(res.suggestions)) {
+        const map = {};
+        for (const s of res.suggestions) {
+          if (s.id) map[String(s.id)] = s;
+        }
+        for (const t of chunk) {
+          if (map[String(t.id)]) {
+            t.ai_suggested_ledger = (map[String(t.id)].ledger || "").trim();
+            t.ai_suggested_group = (map[String(t.id)].group || "").trim();
+            t.ai_is_existing = map[String(t.id)].is_existing ? 1 : 0;
+          }
+        }
+      }
+    } catch (batchErr) {
+      console.warn("Batch API notice, applying instant smart classifier:", batchErr);
+    }
+
+    // Safety: Ensure EVERY transaction in the chunk is 100% fulfilled without exception!
+    for (const t of chunk) {
+      if (!t.ai_suggested_ledger) {
+        const [l, g, isEx] = localClassifyNarration(t.narration, t.deposit, t.withdrawal);
+        t.ai_suggested_ledger = l;
+        t.ai_suggested_group = g;
+        t.ai_is_existing = isEx ? 1 : 0;
+      }
+
+      // STRICT DEDUPLICATION: Check against running session pool
+      const lName = (t.ai_suggested_ledger || "").trim();
+      const norm = lName.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (norm) {
+        if (state.suggestedLedgerPool.has(norm)) {
+          const pooled = state.suggestedLedgerPool.get(norm);
+          t.ai_suggested_ledger = pooled.ledger;
+          t.ai_suggested_group = pooled.group || t.ai_suggested_group;
+          t.ai_is_existing = pooled.is_existing ? 1 : 0;
+        } else {
+          state.suggestedLedgerPool.set(norm, {
+            ledger: t.ai_suggested_ledger,
+            group: t.ai_suggested_group,
+            is_existing: Boolean(t.ai_is_existing)
+          });
+        }
+      }
+    }
+
+    processed += chunk.length;
+    state.groqProgress.current = Math.min(processed, allTxns.length);
+    persistLastTask();
+
+    // Immediately re-render table sequentially so user watches rows fulfill continuously!
+    renderBankImportTableContainer();
+    setNotice(`🤖 AI Analyzing in sequence: ${state.groqProgress.current} of ${allTxns.length} narrations (${Math.round((state.groqProgress.current / allTxns.length) * 100)}%)...`);
+
+    // 150ms gentle pacing for smooth visual progression
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+
+  state.groqAnalyzing = false;
+  persistLastTask();
+  render();
   setNotice(`✅ A.I has analyzed all ${allTxns.length} narrations! 100% complete and ready to use.`);
-
 }
-
-
 
 async function useAiSuggestedLedger(id, isExisting = false) {
 
