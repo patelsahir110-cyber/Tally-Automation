@@ -4798,49 +4798,50 @@ function renderBankTransactionsTable() {
               <!-- Column 1: AI Suggest Ledger -->
               <td class="p-3">
                 ${item.ai_suggested_ledger ? `
-                  <div class="flex items-center gap-2 min-w-[170px]">
-                    <span class="w-2.5 h-2.5 rounded-full ${item.ai_is_existing ? 'bg-amber-500 ring-2 ring-amber-400/30' : 'bg-violet-500 animate-pulse ring-2 ring-violet-400/30'} shrink-0"></span>
-                    <div>
-                      <div class="font-bold text-on-surface text-xs leading-tight">${escapeHtml(item.ai_suggested_ledger)}</div>
-                      <div class="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 mt-0.5">
-                        ${item.ai_is_existing 
-                          ? `<span class="px-1.5 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-md border border-amber-500/30 flex items-center gap-0.5">⚡ Existing in Tally</span>` 
-                          : `<span class="px-1.5 py-0.5 bg-violet-500/15 text-violet-700 dark:text-violet-400 rounded-md border border-violet-500/30 flex items-center gap-0.5">✨ New to Create</span>`}
-                        <span class="text-outline/70 font-semibold text-[9px]">${escapeHtml(item.ai_suggested_group || (isDep ? "Sundry Debtors" : "Sundry Creditors"))}</span>
-                      </div>
+                  <div>
+                    <div class="flex items-center gap-1.5">
+                      <span class="${item.ai_is_existing ? 'font-black text-slate-900 dark:text-white' : 'font-medium text-slate-700 dark:text-slate-300'} text-xs leading-tight">
+                        ${escapeHtml(item.ai_suggested_ledger)}
+                      </span>
+                      ${item.ai_is_existing 
+                        ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-100 text-slate-800 border border-slate-300">In Tally</span>` 
+                        : `<span class="px-1.5 py-0.2 rounded text-[9px] font-medium text-slate-500 bg-slate-50 border border-slate-200">New</span>`}
+                    </div>
+                    <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">
+                      ${escapeHtml(item.ai_suggested_group || (isDep ? "Sundry Debtors" : "Sundry Creditors"))}
                     </div>
                   </div>
                 ` : `
                   <span class="text-outline/40 text-[11px] italic flex items-center gap-1">
-                    ${state.groqAnalyzing ? '<span class="material-symbols-outlined text-[13px] animate-spin text-violet-500">sync</span> Analyzing in sequence...' : 'Not analyzed'}
+                    ${state.groqAnalyzing ? '<span class="material-symbols-outlined text-[13px] animate-spin text-primary">sync</span> Analyzing...' : 'Not analyzed'}
                   </span>
                 `}
               </td>
-              <!-- Column 2: Use Ledger (Row Level Create & Use) -->
+              <!-- Column 2: Action / Create -->
               <td class="p-3 text-center">
                 ${item.ai_suggested_ledger ? (
                   (item.assigned_ledger && item.assigned_ledger.toLowerCase() === item.ai_suggested_ledger.toLowerCase()) ? `
-                    <span class="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 flex items-center gap-1 justify-center w-max mx-auto shadow-sm">
+                    <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 flex items-center gap-1 justify-center w-max mx-auto shadow-sm">
                       <span class="material-symbols-outlined text-[13px]">check</span> In Use
                     </span>
                   ` : (
                     item.ai_is_existing ? `
                       <button 
                         type="button" 
-                        class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 active:scale-95 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                        class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black active:scale-95 text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
                         onclick="useAiSuggestedLedger('${item.id}', true)"
                         title="Assign existing Tally ledger and lock row">
                         <span class="material-symbols-outlined text-[13px]">bolt</span>
-                        <span>Use &amp; Lock</span>
+                        <span>Use Ledger</span>
                       </button>
                     ` : `
                       <button 
                         type="button" 
-                        class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 active:scale-95 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                        class="px-3 py-1.5 rounded-lg bg-primary hover:brightness-110 active:scale-95 text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
                         onclick="useAiSuggestedLedger('${item.id}', false)"
                         title="Create new ledger in Tally and lock row">
-                        <span class="material-symbols-outlined text-[13px]">auto_awesome</span>
-                        <span>Create &amp; Lock</span>
+                        <span class="material-symbols-outlined text-[13px]">add_circle</span>
+                        <span>Create &amp; Assign</span>
                       </button>
                     `
                   )
@@ -5118,6 +5119,116 @@ async function syncBankImportMasters() {
   } finally {
     state.bankImportSyncBusy = false;
     render();
+  }
+}
+
+
+async function applySelectedAiExisting() {
+  const allTxns = state.bankImportTransactions || [];
+  const selectedIds = state.bankImportSelectedIds || [];
+  
+  if (selectedIds.length === 0) {
+    alert("Please select records using the blue checkboxes first (or click the top header checkbox to select all).");
+    return;
+  }
+
+  const targets = allTxns.filter((t) => selectedIds.includes(t.id) && t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== "sent");
+  if (targets.length === 0) {
+    alert("None of the selected records have an existing Tally ledger suggested.");
+    return;
+  }
+
+  setNotice(`⏳ Assigning existing Tally ledgers for ${targets.length} selected records...`);
+  
+  const assignments = [];
+  for (const t of targets) {
+    t.assigned_ledger = t.ai_suggested_ledger;
+    t.is_locked = 1;
+    assignments.push({
+      id: t.id,
+      ledger: t.ai_suggested_ledger,
+      group: t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors"),
+      is_existing: true
+    });
+  }
+
+  persistLastTask();
+  renderBankImportTableContainer();
+  setNotice(`✅ Successfully assigned existing Tally ledgers for ${targets.length} selected records!`);
+
+  try {
+    await api("/api/bank-statement/bulk-assign-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
+        assignments: assignments,
+        username: state.user?.username || "guest-01",
+        mode: "existing_only"
+      })
+    });
+  } catch (err) {
+    console.warn("Bulk assign error:", err);
+  }
+}
+
+async function createAndAssignSelectedAiNew() {
+  const allTxns = state.bankImportTransactions || [];
+  const selectedIds = state.bankImportSelectedIds || [];
+
+  if (selectedIds.length === 0) {
+    alert("Please select records using the blue checkboxes first (or click the top header checkbox to select all).");
+    return;
+  }
+
+  const targets = allTxns.filter((t) => selectedIds.includes(t.id) && t.ai_suggested_ledger && !t.ai_is_existing && t.send_status !== "sent");
+  if (targets.length === 0) {
+    alert("None of the selected records have new ledgers to create.");
+    return;
+  }
+
+  setNotice(`⏳ Creating & assigning new ledgers for ${targets.length} selected records...`);
+
+  const assignments = [];
+  for (const t of targets) {
+    t.assigned_ledger = t.ai_suggested_ledger;
+    t.is_locked = 1;
+    assignments.push({
+      id: t.id,
+      ledger: t.ai_suggested_ledger,
+      group: t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors"),
+      is_existing: false
+    });
+  }
+
+  // Add new ledgers to memory masters list so dropdowns recognize them
+  if (state.masters && Array.isArray(state.masters.masters)) {
+    const existingSet = new Set(state.masters.masters.map((m) => (m.name || "").toLowerCase()));
+    for (const a of assignments) {
+      if (!existingSet.has(a.ledger.toLowerCase())) {
+        existingSet.add(a.ledger.toLowerCase());
+        state.masters.masters.push({ type: "ledger", name: a.ledger, parent: a.group });
+      }
+    }
+  }
+
+  persistLastTask();
+  renderBankImportTableContainer();
+  setNotice(`✅ Created & assigned new ledgers for ${targets.length} selected records!`);
+
+  try {
+    await api("/api/bank-statement/bulk-assign-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
+        assignments: assignments,
+        username: state.user?.username || "guest-01",
+        mode: "new_only"
+      })
+    });
+  } catch (err) {
+    console.warn("Bulk create error:", err);
   }
 }
 
@@ -5408,74 +5519,60 @@ function bankImportScreen() {
         </select>
       </div>
 
-      <!-- Groq AI Smart Auto-Suggestion Bar (Shown when AI mode is active) -->
+      <!-- Simple Clean AI Smart Engine Bar -->
       ${state.showAiColumns ? `
-        <div class="p-4 bg-gradient-to-r from-violet-500/10 via-surface-container-low to-indigo-500/10 border border-violet-500/30 rounded-2xl flex flex-wrap items-center justify-between gap-4 shadow-sm animate-fadeIn">
+        <div class="p-4 bg-surface border border-outline-variant/40 rounded-2xl flex flex-wrap items-center justify-between gap-4 shadow-sm animate-fadeIn">
           <div class="flex items-center gap-3">
-            <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-violet-600/25 shrink-0">
-              <span class="material-symbols-outlined text-[24px] ${state.groqAnalyzing ? 'animate-spin' : ''}">psychology</span>
+            <div class="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center font-bold">
+              <span class="material-symbols-outlined text-[22px] ${state.groqAnalyzing ? 'animate-spin' : ''}">psychology</span>
             </div>
             <div>
-              <div class="text-xs font-black text-on-surface flex items-center gap-2 flex-wrap">
-                <span>Groq AI Smart Ledger Engine</span>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-violet-600 text-white uppercase tracking-wider">Fast Llama AI</span>
-                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1 shadow-sm">
-                  ⚡ Existing in Tally: <strong>${aiExistingCount}</strong>
-                </span>
-                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-400 border border-violet-500/30 flex items-center gap-1 shadow-sm">
-                  ✨ New to Create: <strong>${aiNewCount}</strong>
-                </span>
+              <div class="text-xs font-black text-on-surface flex items-center gap-2">
+                <span>AI Smart Ledger Engine</span>
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-surface-container text-outline">Fast Inference</span>
               </div>
               ${state.groqAnalyzing ? `
-                <div class="flex items-center gap-2 mt-1.5">
-                  <span class="text-[11px] font-bold text-violet-600">Analyzing narrations in sequence: ${state.groqProgress.current} / ${state.groqProgress.total}</span>
-                  <div class="w-36 h-2 rounded-full bg-violet-200 overflow-hidden">
-                    <div class="h-full bg-violet-600 transition-all duration-200" style="width: ${Math.round((state.groqProgress.current / (state.groqProgress.total || 1)) * 100)}%"></div>
+                <div class="flex items-center gap-2 mt-1">
+                  <span class="text-[11px] font-bold text-primary">Analyzing narrations sequentially: ${state.groqProgress.current} / ${state.groqProgress.total}</span>
+                  <div class="w-32 h-1.5 rounded-full bg-surface-container-high overflow-hidden">
+                    <div class="h-full bg-primary transition-all duration-200" style="width: ${Math.round((state.groqProgress.current / (state.groqProgress.total || 1)) * 100)}%"></div>
                   </div>
                 </div>
               ` : `
-                <div class="text-[11px] text-outline font-medium mt-0.5">Identified ${aiExistingCount} existing Tally ledgers &amp; ${aiNewCount} new ledgers to create. Apply separately or all together in 1 click.</div>
+                <div class="text-[11px] text-outline font-medium mt-0.5">Select records using the blue checkboxes, then click an option below to assign.</div>
               `}
             </div>
           </div>
 
-          <div class="flex items-center gap-2 flex-wrap">
+          <div class="flex items-center gap-2.5 flex-wrap">
+            <!-- Button 1: Your existing ledger, do you want to assign it? -->
             <button 
               type="button"
-              class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing || aiExistingCount === 0 ? 'opacity-50 cursor-not-allowed' : ''}"
-              onclick="applyAllAiSuggestions('existing_only')"
-              ${state.groqAnalyzing || aiExistingCount === 0 ? 'disabled' : ''}
-              title="Assign only existing Tally ledgers without creating any duplicates">
-              <span class="material-symbols-outlined text-[16px]">bolt</span>
-              <span>⚡ Assign Existing (${aiExistingCount})</span>
+              class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
+              onclick="applySelectedAiExisting()"
+              ${state.groqAnalyzing ? 'disabled' : ''}
+              title="Assign suggested ledgers that already exist in TallyPrime for selected records">
+              <span class="material-symbols-outlined text-[16px]">task_alt</span>
+              <span>Assign Existing Tally Ledgers</span>
+            </button>
+
+            <!-- Button 2: Do you want to create those ledgers which are not created in TallyPrime but the AI itself created? -->
+            <button 
+              type="button"
+              class="px-4 py-2 rounded-xl bg-primary hover:brightness-110 text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
+              onclick="createAndAssignSelectedAiNew()"
+              ${state.groqAnalyzing ? 'disabled' : ''}
+              title="Create &amp; assign new ledgers that do not exist in TallyPrime for selected records">
+              <span class="material-symbols-outlined text-[16px]">add_task</span>
+              <span>Create &amp; Assign New Ledgers</span>
             </button>
 
             <button 
               type="button"
-              class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 active:scale-95 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing || aiNewCount === 0 ? 'opacity-50 cursor-not-allowed' : ''}"
-              onclick="applyAllAiSuggestions('new_only')"
-              ${state.groqAnalyzing || aiNewCount === 0 ? 'disabled' : ''}
-              title="Create new ledgers in Tally and assign to rows">
-              <span class="material-symbols-outlined text-[16px]">auto_awesome</span>
-              <span>✨ Create &amp; Assign New (${aiNewCount})</span>
-            </button>
-
-            <button 
-              type="button"
-              class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing || aiTotalCount === 0 ? 'opacity-50 cursor-not-allowed' : ''}"
-              onclick="applyAllAiSuggestions('all')"
-              ${state.groqAnalyzing || aiTotalCount === 0 ? 'disabled' : ''}
-              title="Apply all AI suggested ledgers across all transactions in 1 click">
-              <span class="material-symbols-outlined text-[17px]">done_all</span>
-              <span>🚀 Apply All (${aiTotalCount})</span>
-            </button>
-
-            <button 
-              type="button"
-              class="px-3 py-2 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/40 text-on-surface font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
+              class="px-3 py-2 rounded-xl border border-outline-variant/40 bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
               onclick="runGroqAiAnalysis()"
               ${state.groqAnalyzing ? 'disabled' : ''}
-              title="Re-run AI narration analysis from scratch">
+              title="Re-run AI narration analysis">
               <span class="material-symbols-outlined text-[16px] ${state.groqAnalyzing ? 'animate-spin' : ''}">refresh</span>
               <span>${state.groqAnalyzing ? 'Analyzing...' : 'Re-Analyze'}</span>
             </button>
@@ -5484,7 +5581,7 @@ function bankImportScreen() {
               type="button"
               class="px-2.5 py-2 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-outline hover:text-on-surface text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
               onclick="toggleAiColumnsVisibility()"
-              title="Hide AI columns to view standard table">
+              title="Hide AI columns">
               <span class="material-symbols-outlined text-[16px]">visibility_off</span>
             </button>
           </div>
@@ -9219,21 +9316,34 @@ function localClassifyNarration(narration, deposit, withdrawal) {
   const isDep = Number(deposit || 0) > 0;
   const nLower = n.toLowerCase();
 
-  // 1. Check existing Tally masters first (so we don't recreate existing ones)
+  const BANNED_WORDS = new Set([
+    "bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l",
+    "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra",
+    "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft"
+  ]);
+
+  const STOPWORDS = new Set([
+    "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
+    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
+    "andhra", "cash", "transfer", "ost", "ps", "wdl", "amt", "phone", "paytm", "gpay", "phonepe"
+  ]);
+
+  // 1. Check existing legitimate non-banned Tally masters
   if (state.masters && Array.isArray(state.masters.masters)) {
     for (const m of state.masters.masters) {
       const mName = (m.name || "").trim();
       const mLower = mName.toLowerCase();
-      if (mLower.length >= 3) {
-        const regex = new RegExp("\\b" + mLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
-        if (regex.test(nLower) || (mLower.length >= 4 && nLower.includes(mLower))) {
-          return [mName, m.parent || (isDep ? "Sundry Debtors" : "Sundry Creditors"), true];
-        }
+      if (BANNED_WORDS.has(mLower) || mLower.length < 4 || /\d{4,}/.test(mLower) || mName.startsWith("/")) {
+        continue;
+      }
+      const regex = new RegExp("\\b" + mLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
+      if (regex.test(nLower)) {
+        return [mName, m.parent || (isDep ? "Sundry Debtors" : "Sundry Creditors"), true];
       }
     }
   }
 
-  // 2. Specific accounting categories
+  // 2. Standard accounting categories
   if (/chg:|charges|sms alert|service fee|folio charges|annual fee|card fee/i.test(nLower)) {
     return ["Bank Charges", "Indirect Expenses", false];
   }
@@ -9261,56 +9371,57 @@ function localClassifyNarration(narration, deposit, withdrawal) {
   if (/audit fee|consultancy|professional fee|legal fee/i.test(nLower)) {
     return ["Professional & Legal Expenses", "Indirect Expenses", false];
   }
-  if (/car |car\/|car washing|motorbath/i.test(nLower)) {
+  if (/car washing|motorbath|vehicle service/i.test(nLower)) {
     return ["Vehicle Maintenance Expenses", "Indirect Expenses", false];
   }
 
-  // 3. Extract from UPI handle: user@bank (strip numbers)
-  const upiMatch = n.match(/([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak)/i);
+  // 3. Extract from UPI handle: user@bank (strip digits)
+  const upiMatch = n.match(/([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak|o)/i);
   if (upiMatch && upiMatch[1]) {
-    let handle = upiMatch[1].replace(/\d+/g, " ").replace(/[_\.\-]+/g, " ").trim();
-    if (handle.length >= 2) {
-      const formatted = handle.replace(/\b\w/g, (c) => c.toUpperCase());
-      return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
+    const rawHandle = upiMatch[1].replace(/\d+/g, " ").replace(/[_\.\-]+/g, " ").trim();
+    const handleWords = rawHandle.split(/\s+/).filter((w) => !STOPWORDS.has(w.toLowerCase()) && w.length >= 2);
+    if (handleWords.length > 0) {
+      const candidate = handleWords.join(" ").replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 30);
+      return [candidate, isDep ? "Sundry Debtors" : "Sundry Creditors", false];
     }
   }
 
   // 4. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
-  const stopwords = new Set([
-    "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
-    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
-    "andhra", "cash", "transfer", "ost"
-  ]);
-
   const parts = n.split(/[\/\|\:]+/).map((p) => p.trim()).filter(Boolean);
+  const candidateWords = [];
   for (const p of parts) {
-    // Strictly skip if pure digits or 4+ digits
     if (/^\d+$/.test(p) || (p.match(/\d/g) || []).length >= 4) {
       continue;
     }
     const clean = p.replace(/[\d\.\@\-\_]+/g, " ").trim();
-    if (clean.length >= 3 && !stopwords.has(clean.toLowerCase())) {
-      let formatted = clean.replace(/\b\w/g, (c) => c.toUpperCase());
-      const lower = formatted.toLowerCase();
-      if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune"].includes(lower)) {
-        formatted = `${formatted} ${isDep ? 'Party' : 'Vendor'}`;
-      }
-      return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
+    const words = clean.split(/\s+/).filter((w) => !STOPWORDS.has(w.toLowerCase()) && w.length >= 3);
+    if (words.length > 0) {
+      candidateWords.push(words.join(" "));
     }
   }
 
-  // 5. Clean general alphabetic fallback (never return numbers)
-  const alphaWords = (n.match(/[a-zA-Z]{3,}/g) || []).filter((w) => !stopwords.has(w.toLowerCase()));
-  if (alphaWords.length > 0) {
-    let formatted = alphaWords.slice(0, 2).join(" ").replace(/\b\w/g, (c) => c.toUpperCase());
+  if (candidateWords.length > 0) {
+    const bestWord = (candidateWords.length > 1 && candidateWords[candidateWords.length - 1].length >= 3) ? candidateWords[candidateWords.length - 1] : candidateWords[0];
+    let formatted = bestWord.replace(/\b\w/g, (c) => c.toUpperCase());
     const lower = formatted.toLowerCase();
-    if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune"].includes(lower)) {
-      formatted = `${formatted} ${isDep ? 'Party' : 'Vendor'}`;
+    if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"].includes(lower)) {
+      formatted = `${formatted} ${isDep ? 'Customer' : 'Vendor'}`;
     }
     return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
   }
 
-  return [isDep ? "Bank Customer" : "Trade Vendor", isDep ? "Sundry Debtors" : "Sundry Creditors", false];
+  // 5. Clean general alphabetic fallback
+  const alphaWords = (n.match(/[a-zA-Z]{3,}/g) || []).filter((w) => !STOPWORDS.has(w.toLowerCase()));
+  if (alphaWords.length > 0) {
+    let formatted = alphaWords.slice(0, 2).join(" ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const lower = formatted.toLowerCase();
+    if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"].includes(lower)) {
+      formatted = `${formatted} ${isDep ? 'Customer' : 'Vendor'}`;
+    }
+    return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
+  }
+
+  return [isDep ? "Customer Account" : "Vendor Account", isDep ? "Sundry Debtors" : "Sundry Creditors", false];
 }
 
 function toggleAiColumnsVisibility() {
