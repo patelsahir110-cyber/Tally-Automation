@@ -369,6 +369,7 @@ def init_db() -> None:
         )
         ensure_column(conn, "bank_transactions", "ai_suggested_ledger", "TEXT DEFAULT ''")
         ensure_column(conn, "bank_transactions", "ai_suggested_group", "TEXT DEFAULT ''")
+        ensure_column(conn, "bank_transactions", "ai_is_existing", "INTEGER DEFAULT 0")
         ensure_column(conn, "upload_batches", "entry_type", "TEXT NOT NULL DEFAULT 'Excel Upload'")
         ensure_column(conn, "upload_batches", "created_at", "TEXT NOT NULL DEFAULT ''")
         ensure_column(conn, "upload_batches", "rows_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -3492,6 +3493,11 @@ class DestockHandler(SimpleHTTPRequestHandler):
             username = (query.get("username") or ["guest-01"])[0]
             conn = get_connector(username)
             result = conn["completed"].get(task_id)
+            if not result and task_id:
+                for u, u_state in CONNECTOR_STATE.items():
+                    if task_id in u_state.get("completed", {}):
+                        result = u_state["completed"][task_id]
+                        break
             if result:
                 json_response(self, {"ok": True, "completed": True, "result": result})
             else:
@@ -3797,69 +3803,112 @@ class DestockHandler(SimpleHTTPRequestHandler):
                     rows = rows_to_dicts(conn.execute("SELECT id, row_no, date, narration, deposit, withdrawal FROM bank_transactions WHERE statement_id=? ORDER BY row_no ASC", (stmt_id,)).fetchall())
                 else:
                     rows = []
+                
+                # Fetch all existing Tally ledgers from masters
+                existing_masters = rows_to_dicts(conn.execute("SELECT name, parent FROM masters WHERE type='ledger'").fetchall())
 
             if not rows:
                 json_response(self, {"ok": False, "error": "No transactions found to analyze", "suggestions": []})
                 return
 
-            def fast_classify_narration(narration, deposit, withdrawal):
+            def extract_clean_ledger(narration, deposit, withdrawal, existing_ledgers):
                 n = str(narration or "").strip()
                 is_dep = float(deposit or 0) > 0
                 n_lower = n.lower()
 
-                if any(k in n_lower for k in ["chg:", "charges", "sms alert", "service fee", "folio charges", "annual fee", "card fee"]):
-                    return "Bank Charges", "Indirect Expenses"
-                if any(k in n_lower for k in ["int.pd", "interest received", "fd interest", "int:"]):
-                    return "Bank Interest Income", "Indirect Incomes"
-                if any(k in n_lower for k in ["atm cash", "cash wdl", "cash dispenser", "cash dep", "self wdl", "atm wdl"]):
-                    return "Cash-in-Hand", "Cash-in-Hand"
-                if any(k in n_lower for k in ["electricity", "tsspdcl", "bescom", "tneb", "power bill"]):
-                    return "Electricity Expenses", "Indirect Expenses"
-                if any(k in n_lower for k in ["swiggy", "zomato", "restaurant", "dining", "food", "cafe", "baker"]):
-                    return "Food & Refreshment Expenses", "Indirect Expenses"
-                if any(k in n_lower for k in ["airtel", "jio", "vodafone", "vi ", "broadband", "bsnl"]):
-                    return "Telephone & Internet Expenses", "Indirect Expenses"
-                if any(k in n_lower for k in ["petrol", "fuel", "diesel", "hpcl", "bpcl", "iocl", "filling station"]):
-                    return "Fuel & Conveyance Expenses", "Indirect Expenses"
-                if any(k in n_lower for k in ["rent ", "rent/"]):
-                    return "Rent Expenses", "Indirect Expenses"
-                if any(k in n_lower for k in ["audit fee", "consultancy", "professional fee", "legal fee"]):
-                    return "Professional & Legal Expenses", "Indirect Expenses"
-                if any(k in n_lower for k in ["car ", "car/", "car washing", "motorbath"]):
-                    return "Vehicle Maintenance Expenses", "Indirect Expenses"
+                # 1. Match against existing Tally ledgers (Case-insensitive & substring)
+                for ex in existing_ledgers:
+                    ex_name = ex.get("name", "").strip()
+                    ex_lower = ex_name.lower()
+                    if len(ex_lower) < 3:
+                        continue
+                    pattern = r'\b' + re.escape(ex_lower) + r'\b'
+                    if re.search(pattern, n_lower) or (len(ex_lower) >= 4 and ex_lower in n_lower):
+                        return {
+                            "ledger": ex_name,
+                            "group": ex.get("parent") or ("Sundry Debtors" if is_dep else "Sundry Creditors"),
+                            "is_existing": True
+                        }
 
+                # 2. Standard accounting categories
+                if any(k in n_lower for k in ["chg:", "charges", "sms alert", "service fee", "folio charges", "annual fee", "card fee"]):
+                    return {"ledger": "Bank Charges", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["int.pd", "interest received", "fd interest", "int:"]):
+                    return {"ledger": "Bank Interest Income", "group": "Indirect Incomes", "is_existing": False}
+                if any(k in n_lower for k in ["atm cash", "cash wdl", "cash dispenser", "cash dep", "self wdl", "atm wdl"]):
+                    return {"ledger": "Cash-in-Hand", "group": "Cash-in-Hand", "is_existing": False}
+                if any(k in n_lower for k in ["electricity", "tsspdcl", "bescom", "tneb", "power bill"]):
+                    return {"ledger": "Electricity Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["swiggy", "zomato", "restaurant", "dining", "food", "cafe", "baker"]):
+                    return {"ledger": "Food & Refreshment Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["airtel", "jio", "vodafone", "vi ", "broadband", "bsnl"]):
+                    return {"ledger": "Telephone & Internet Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["petrol", "fuel", "diesel", "hpcl", "bpcl", "iocl", "filling station"]):
+                    return {"ledger": "Fuel & Conveyance Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["rent ", "rent/"]):
+                    return {"ledger": "Rent Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["audit fee", "consultancy", "professional fee", "legal fee"]):
+                    return {"ledger": "Professional & Legal Expenses", "group": "Indirect Expenses", "is_existing": False}
+                if any(k in n_lower for k in ["car ", "car/", "car washing", "motorbath"]):
+                    return {"ledger": "Vehicle Maintenance Expenses", "group": "Indirect Expenses", "is_existing": False}
+
+                # 3. Extract from UPI handle: user@bank (strip digits)
                 upi_match = re.search(r'([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak)', n, re.I)
                 if upi_match:
                     raw_handle = upi_match.group(1)
-                    cleaned = re.sub(r'\d+', ' ', raw_handle).strip()
+                    cleaned = re.sub(r'\d+', ' ', raw_handle)
                     cleaned = re.sub(r'[_\.\-]+', ' ', cleaned).strip()
                     if len(cleaned) >= 2:
-                        return cleaned.title()[:30], ("Sundry Debtors" if is_dep else "Sundry Creditors")
+                        name = cleaned.title()
+                        return {"ledger": name[:30], "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
 
-                parts = [p.strip() for p in re.split(r'[\/\|\:]+', n) if p.strip()]
+                # 4. Extract from slash-separated parts (STRICTLY filter out numbers & timestamps)
                 stopwords = {
                     "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
-                    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "hyderabad", "delhi",
-                    "mumbai", "bangalore", "ltd", "pvt", "ors", "pay", "andhra", "cash", "transfer"
+                    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
+                    "andhra", "cash", "transfer", "ost"
                 }
+
+                parts = [p.strip() for p in re.split(r'[\/\|\:]+', n) if p.strip()]
+                candidate_words = []
                 for p in parts:
+                    if re.search(r'^\d+$', p) or len(re.findall(r'\d', p)) >= 4:
+                        continue
                     p_clean = re.sub(r'[\d\.\@\-\_]+', ' ', p).strip()
-                    if len(p_clean) >= 3 and p_clean.lower() not in stopwords and not p.isdigit():
-                        return p_clean.title()[:30], ("Sundry Debtors" if is_dep else "Sundry Creditors")
+                    if len(p_clean) >= 3 and p_clean.lower() not in stopwords:
+                        candidate_words.append(p_clean)
 
-                cleaned = re.sub(r'[\d\/\@\:\#\-\_]+', ' ', n).strip()
-                words = [w for w in cleaned.split() if len(w) >= 3 and w.lower() not in stopwords]
-                name = " ".join(words[:3]).title() if words else (n[:25] or "Party Account")
-                return name[:30].strip(), ("Sundry Debtors" if is_dep else "Sundry Creditors")
+                if candidate_words:
+                    name = candidate_words[0].title()
+                    if name.lower() in ["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune"]:
+                        name = f"{name} {'Party' if is_dep else 'Vendor'}"
+                    return {"ledger": name[:30], "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
 
-            # 1. Guaranteed pre-classification for every row
+                # 5. General alphabetic fallback
+                alpha_words = re.findall(r'[a-zA-Z]{3,}', n)
+                valid_words = [w for w in alpha_words if w.lower() not in stopwords]
+                if valid_words:
+                    name = " ".join(valid_words[:2]).title()
+                    if name.lower() in ["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune"]:
+                        name = f"{name} {'Party' if is_dep else 'Vendor'}"
+                else:
+                    name = "Party Deposit" if is_dep else "Party Vendor"
+
+                return {"ledger": name[:30], "group": ("Sundry Debtors" if is_dep else "Sundry Creditors"), "is_existing": False}
+
+            # Pre-classify every transaction
             suggestions_map = {}
             for r in rows:
                 tid = str(r.get("id"))
-                l_name, g_name = fast_classify_narration(r.get("narration"), r.get("deposit"), r.get("withdrawal"))
-                suggestions_map[tid] = {"id": tid, "ledger": l_name, "group": g_name}
+                info = extract_clean_ledger(r.get("narration"), r.get("deposit"), r.get("withdrawal"), existing_masters)
+                suggestions_map[tid] = {
+                    "id": tid,
+                    "ledger": info["ledger"],
+                    "group": info["group"],
+                    "is_existing": 1 if info["is_existing"] else 0
+                }
 
-            # 2. Enhance with Groq AI if key is present
+            # Enhance with Groq AI if key is provided
             if custom_key:
                 items_payload = []
                 for r in rows[:15]:
@@ -3871,7 +3920,8 @@ class DestockHandler(SimpleHTTPRequestHandler):
                     })
 
                 prompt_content = (
-                    "You are an Indian accounting expert. For each transaction suggest clean ledger name and group (Sundry Debtors, Sundry Creditors, Indirect Expenses, Indirect Incomes, Bank Accounts, Cash-in-Hand).\n"
+                    "You are an Indian accounting expert. For each transaction suggest a clean ledger name and group (Sundry Debtors, Sundry Creditors, Indirect Expenses, Indirect Incomes, Bank Accounts, Cash-in-Hand).\n"
+                    "CRITICAL RULE: Ledger name must NEVER contain reference numbers, timestamps, account numbers, or phone numbers. If narration is a city (e.g. HYDERABAD), output 'Hyderabad Party' or 'Hyderabad Vendor'. Never output numeric codes.\n"
                     "Return JSON format: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
                 )
 
@@ -3901,10 +3951,21 @@ class DestockHandler(SimpleHTTPRequestHandler):
                             results = parsed.get("results") or parsed.get("suggestions") or []
                             for item in results:
                                 tid = str(item.get("id") or "")
-                                if tid in suggestions_map and item.get("ledger"):
-                                    suggestions_map[tid]["ledger"] = item.get("ledger").strip()
-                                    if item.get("group"):
-                                        suggestions_map[tid]["group"] = item.get("group").strip()
+                                raw_l = str(item.get("ledger") or "").strip()
+                                # Clean any digits from raw_l
+                                clean_l = re.sub(r'[\d\/\@\:\#\_\-]+', ' ', raw_l).strip()
+                                if clean_l and len(clean_l) >= 2 and not re.match(r'^\d+$', clean_l):
+                                    if tid in suggestions_map:
+                                        # Check if matches existing Tally master
+                                        matched_ex = next((ex for ex in existing_masters if ex.get("name", "").lower() == clean_l.lower()), None)
+                                        if matched_ex:
+                                            suggestions_map[tid]["ledger"] = matched_ex["name"]
+                                            suggestions_map[tid]["group"] = matched_ex.get("parent") or suggestions_map[tid]["group"]
+                                            suggestions_map[tid]["is_existing"] = 1
+                                        else:
+                                            suggestions_map[tid]["ledger"] = clean_l[:30].title()
+                                            if item.get("group"):
+                                                suggestions_map[tid]["group"] = item.get("group").strip()
                             break
                     except Exception:
                         continue
@@ -3917,10 +3978,11 @@ class DestockHandler(SimpleHTTPRequestHandler):
                     tid = s.get("id")
                     s_ledger = (s.get("ledger") or "").strip()
                     s_group = (s.get("group") or "Sundry Creditors").strip()
+                    s_is_ex = 1 if s.get("is_existing") else 0
                     if tid and s_ledger:
                         conn.execute(
-                            "UPDATE bank_transactions SET ai_suggested_ledger=?, ai_suggested_group=?, updated_at=? WHERE id=?",
-                            (s_ledger, s_group, now_iso(), tid)
+                            "UPDATE bank_transactions SET ai_suggested_ledger=?, ai_suggested_group=?, ai_is_existing=?, updated_at=? WHERE id=?",
+                            (s_ledger, s_group, s_is_ex, now_iso(), tid)
                         )
 
             json_response(self, {"ok": True, "suggestions": all_suggestions})
@@ -3931,6 +3993,7 @@ class DestockHandler(SimpleHTTPRequestHandler):
             stmt_id = data.get("statementId")
             assignments = data.get("assignments", [])
             username = str(data.get("username") or "guest-01").strip()
+            mode = data.get("mode", "all") # "all", "existing_only", "new_only"
 
             if not assignments:
                 json_response(self, {"ok": False, "error": "No assignments provided"})
@@ -3945,12 +4008,21 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
                 now = now_iso()
                 created_masters = set()
+                applied_count = 0
 
                 for item in assignments:
                     tid = str(item.get("id") or "")
                     ledger = (item.get("ledger") or "").strip()
                     group = (item.get("group") or "Sundry Creditors").strip()
+                    is_existing = bool(item.get("is_existing", False))
+
                     if not tid or not ledger:
+                        continue
+
+                    # Filter by mode if specified
+                    if mode == "existing_only" and not is_existing:
+                        continue
+                    if mode == "new_only" and is_existing:
                         continue
 
                     # Update transaction and lock it
@@ -3958,9 +4030,10 @@ class DestockHandler(SimpleHTTPRequestHandler):
                         "UPDATE bank_transactions SET assigned_ledger=?, is_locked=1, updated_at=? WHERE id=?",
                         (ledger, now, tid)
                     )
+                    applied_count += 1
 
-                    # Ensure ledger master exists in SQLite (omit id so AUTOINCREMENT works!)
-                    if ledger.lower() not in created_masters:
+                    # ONLY create in Tally masters if it is a NEW ledger that does not exist in Tally!
+                    if not is_existing and ledger.lower() not in created_masters:
                         existing = conn.execute("SELECT id FROM masters WHERE LOWER(name)=?", (ledger.lower(),)).fetchone()
                         if not existing:
                             conn.execute(
@@ -3982,7 +4055,7 @@ class DestockHandler(SimpleHTTPRequestHandler):
                             })
                         created_masters.add(ledger.lower())
 
-            json_response(self, {"ok": True, "count": len(assignments)})
+            json_response(self, {"ok": True, "count": applied_count})
             return
 
         if self.path.startswith("/api/bank-statement/assign"):
