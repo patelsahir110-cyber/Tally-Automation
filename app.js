@@ -9462,7 +9462,7 @@ async function runGroqAiAnalysis() {
   setNotice(`🤖 Starting continuous sequential A.I analysis on ${allTxns.length} bank narrations...`);
   render();
 
-  const batchSize = 25; // 25 items per batch for continuous, smooth flow
+  const batchSize = 5; // Locked strictly to 5 rows per batch for maximum AI accuracy & deep narration reasoning
   let processed = 0;
 
   for (let i = 0; i < allTxns.length; i += batchSize) {
@@ -9516,7 +9516,7 @@ async function runGroqAiAnalysis() {
 
     // Immediately re-render table sequentially so user watches rows fulfill continuously!
     renderBankImportTableContainer();
-    setNotice(`🤖 A.I Analyzing continuously: ${state.groqProgress.current} of ${allTxns.length} narrations (${Math.round((state.groqProgress.current / allTxns.length) * 100)}%)...`);
+    setNotice(`🤖 AI Analyzing with Deep Reasoning (5 rows per step): ${state.groqProgress.current} of ${allTxns.length} narrations (${Math.round((state.groqProgress.current / allTxns.length) * 100)}%)...`);
 
     // 150ms gentle pacing for smooth visual progression
     await new Promise((resolve) => setTimeout(resolve, 150));
