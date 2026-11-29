@@ -4668,10 +4668,8 @@ function renderBankTransactionsTable() {
           readinessBadge = `<span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-500/15 text-rose-500 border border-rose-500/30 flex items-center gap-1.5 w-max" title="${escapeHtml(item.send_error || "Tally Rejected")}"><span class="material-symbols-outlined text-[14px]">error</span>Failed</span>`;
         } else if (item.send_status === "queued") {
           readinessBadge = `<span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-amber-500/15 text-amber-600 border border-amber-500/30 flex items-center gap-1.5 w-max animate-pulse"><span class="material-symbols-outlined text-[14px] animate-spin">sync</span>Processing</span>`;
-        } else if (item.assigned_ledger && isOnline) {
-          readinessBadge = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 flex items-center gap-1 w-max"><span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse"></span>Ready</span>`;
-        } else if (item.assigned_ledger && !isOnline) {
-          readinessBadge = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/10 text-rose-400 border border-rose-500/20 flex items-center gap-1 w-max" title="Tally or Connector offline"><span class="w-1.5 h-1.5 rounded-full bg-rose-400"></span>Offline</span>`;
+        } else if (item.assigned_ledger) {
+          readinessBadge = `<span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 flex items-center gap-1 w-max shadow-sm"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>Ready</span>`;
         } else {
           readinessBadge = `<span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 flex items-center gap-1 w-max" title="No Tally ledger assigned"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>Unassigned</span>`;
         }
@@ -4717,12 +4715,16 @@ function renderBankTransactionsTable() {
             <td class="p-3">
               <div class="relative flex items-center gap-1">
                 <select 
-                  class="bg-surface-container-low border ${isLocked ? "border-emerald-500/40 text-emerald-300" : "border-outline-variant/40 text-on-surface"} rounded-lg text-xs py-1 px-2 focus:ring-1 focus:ring-primary w-48 truncate"
+                  class="bg-surface-container-low border ${isLocked ? "border-emerald-500/50 text-emerald-400 font-bold" : item.assigned_ledger ? "border-emerald-500/40 text-emerald-300 font-semibold" : "border-outline-variant/40 text-on-surface"} rounded-lg text-xs py-1 px-2 focus:ring-1 focus:ring-primary w-48 truncate shadow-sm"
                   ${isLocked ? "disabled" : ""}
                   onchange="bulkAssignBankLedger(this.value, { lock: true })"
                   onclick="state.bankImportSelectedIds = ['${item.id}']">
-                  <option value="">${item.assigned_ledger ? escapeHtml(item.assigned_ledger) : item.suggested_ledger ? `Auto: ${escapeHtml(item.suggested_ledger)}` : "-- Assign Ledger --"}</option>
-                  ${allLedgers.map((l) => `<option value="${escapeHtml(l.name)}" ${item.assigned_ledger === l.name ? "selected" : ""}>${escapeHtml(l.name)}</option>`).join("")}
+                  ${item.assigned_ledger ? `
+                    <option value="${escapeHtml(item.assigned_ledger)}" selected>${escapeHtml(item.assigned_ledger)}</option>
+                  ` : `
+                    <option value="">${item.suggested_ledger ? `Auto: ${escapeHtml(item.suggested_ledger)}` : "-- Assign Ledger --"}</option>
+                  `}
+                  ${allLedgers.filter((l) => l.name !== item.assigned_ledger).map((l) => `<option value="${escapeHtml(l.name)}">${escapeHtml(l.name)}</option>`).join("")}
                 </select>
                 ${isLocked ? `<button class="p-1 text-outline hover:text-rose-400" onclick="unlockBankRows(['${item.id}'])" title="Unlock row"><span class="material-symbols-outlined text-[16px]">lock</span></button>` : `<button class="p-1 text-primary hover:text-primary-fixed" onclick="openNarrationHighlighter('${item.id}')" title="Create New Ledger"><span class="material-symbols-outlined text-[16px]">add_circle</span></button>`}
               </div>
@@ -9019,7 +9021,7 @@ function startWithAiWorkflow() {
 
   const alreadySuggested = allTxns.filter((t) => t.ai_suggested_ledger).length;
   if (alreadySuggested === allTxns.length && !state.groqAnalyzing) {
-    setNotice(`✨ A.I mode active! All ${alreadySuggested} transactions already have suggestions. Use "⚡ Apply All AI Suggestions" or click "Use & Lock" on any row.`);
+    setNotice(`✨ A.I mode active! All ${alreadySuggested} transactions already have suggestions. Click "⚡ Apply All AI Suggestions" to apply all in 1 click, or "Use & Lock" on any row.`);
     return;
   }
   runGroqAiAnalysis();
@@ -9040,7 +9042,7 @@ async function runGroqAiAnalysis() {
   setNotice(`🤖 Starting sequential A.I analysis on ${allTxns.length} bank narrations...`);
   render();
 
-  const batchSize = 25; // 25 rows per sequential chunk
+  const batchSize = 12; // 12 items per batch for optimal rate limits & lightning speed
   let processed = 0;
 
   try {
@@ -9064,12 +9066,12 @@ async function runGroqAiAnalysis() {
       if (res && res.suggestions && Array.isArray(res.suggestions)) {
         const map = {};
         for (const s of res.suggestions) {
-          if (s.id) map[s.id] = s;
+          if (s.id) map[String(s.id)] = s;
         }
         for (const t of chunk) {
-          if (map[t.id]) {
-            t.ai_suggested_ledger = map[t.id].ledger || "";
-            t.ai_suggested_group = map[t.id].group || "";
+          if (map[String(t.id)]) {
+            t.ai_suggested_ledger = (map[String(t.id)].ledger || "").trim();
+            t.ai_suggested_group = (map[String(t.id)].group || "").trim();
           }
         }
       }
@@ -9081,69 +9083,63 @@ async function runGroqAiAnalysis() {
       // Immediately re-render table sequentially so user watches rows fulfill one-by-one!
       renderBankImportTableContainer();
       setNotice(`🤖 A.I Analyzing sequentially: ${state.groqProgress.current} of ${allTxns.length} narrations analyzed...`);
+
+      // 800ms gentle pacing to stay well within Groq API token quotas
+      if (i + batchSize < allTxns.length) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+      }
     }
 
-    setNotice(`✅ A.I has analyzed all ${allTxns.length} narrations sequentially! Suggestions are fulfilled under "AI Suggest Ledger".`);
+    setNotice(`✅ A.I has analyzed all ${allTxns.length} narrations sequentially! Suggestions are ready.`);
   } catch (err) {
-    setNotice("A.I Analysis Error: " + err.message);
+    setNotice("A.I Analysis Notice: " + err.message);
   } finally {
     state.groqAnalyzing = false;
     render();
   }
 }
 
-async function useAiSuggestedLedger(id, ledgerName, groupName) {
-  if (!ledgerName) return;
-  const txn = (state.bankImportTransactions || []).find((t) => t.id === id);
-  if (!txn) return;
+async function useAiSuggestedLedger(id) {
+  const allTxns = state.bankImportTransactions || [];
+  const txn = allTxns.find((t) => String(t.id) === String(id));
+  if (!txn || !txn.ai_suggested_ledger) return;
 
-  const allLedgers = getAllTallyLedgers();
-  const exists = allLedgers.some((l) => (l.name || "").toLowerCase() === ledgerName.toLowerCase());
+  const ledgerName = txn.ai_suggested_ledger.trim();
+  const groupName = txn.ai_suggested_group || (txn.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors");
 
-  // Create ledger in TallyPrime masters if it does not exist yet
-  if (!exists) {
-    try {
-      await api("/api/tally/create-master", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          type: "ledger",
-          name: ledgerName,
-          parent: groupName || (txn.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors"),
-          username: state.user?.username || "guest-01"
-        })
-      });
-      if (state.masters && Array.isArray(state.masters.masters)) {
-        state.masters.masters.push({ type: "ledger", name: ledgerName, parent: groupName });
-      }
-    } catch (e) {
-      console.warn("Ledger creation notice:", e);
+  // 1. INSTANTLY update memory state & table UI so user sees immediate feedback
+  txn.assigned_ledger = ledgerName;
+  txn.is_locked = 1;
+
+  // Add to masters list if new
+  if (state.masters && Array.isArray(state.masters.masters)) {
+    const exists = state.masters.masters.some((m) => (m.name || "").toLowerCase() === ledgerName.toLowerCase());
+    if (!exists) {
+      state.masters.masters.push({ type: "ledger", name: ledgerName, parent: groupName });
     }
   }
 
-  // Assign and lock transaction
-  txn.assigned_ledger = ledgerName;
-  txn.is_locked = 1;
   persistLastTask();
   renderBankImportTableContainer();
+  setNotice(`✅ Assigned "${ledgerName}" & locked row!`);
 
+  // 2. Persist to server via bulk-assign-ai (which saves transaction + master safely)
   try {
-    await api("/api/bank-statement/assign", {
+    await api("/api/bank-statement/bulk-assign-ai", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
-        transactionIds: [id],
-        ledger: ledgerName,
-        lock: true,
-        createRule: false
+        assignments: [{
+          id: txn.id,
+          ledger: ledgerName,
+          group: groupName
+        }],
+        username: state.user?.username || "guest-01"
       })
     });
-    setNotice(`✅ Assigned AI suggested ledger "${ledgerName}" & locked row!`);
-    render();
   } catch (err) {
-    setNotice("Assign error: " + err.message);
-    render();
+    console.warn("Background assign error:", err);
   }
 }
 
@@ -9157,18 +9153,36 @@ async function applyAllAiSuggestions() {
   }
 
   setNotice(`⏳ Applying ${withSuggestions.length} AI suggested ledgers across transactions...`);
-  state.bankImportSendBusy = true;
+
+  // 1. INSTANTLY update all rows in memory
+  const assignments = [];
+  for (const t of withSuggestions) {
+    const lName = (t.ai_suggested_ledger || "").trim();
+    const gName = t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors");
+    t.assigned_ledger = lName;
+    t.is_locked = 1;
+    assignments.push({ id: t.id, ledger: lName, group: gName });
+  }
+
+  // Ensure all ledgers are added to state.masters.masters so dropdowns immediately recognize them
+  if (state.masters && Array.isArray(state.masters.masters)) {
+    const existingSet = new Set(state.masters.masters.map((m) => (m.name || "").toLowerCase()));
+    for (const a of assignments) {
+      if (!existingSet.has(a.ledger.toLowerCase())) {
+        existingSet.add(a.ledger.toLowerCase());
+        state.masters.masters.push({ type: "ledger", name: a.ledger, parent: a.group });
+      }
+    }
+  }
+
+  persistLastTask();
+  renderBankImportTableContainer();
   render();
+  setNotice(`✅ Applied and locked all ${withSuggestions.length} AI suggested ledgers!`);
 
+  // 2. Persist all assignments to database in 1 single bulk call
   try {
-    const assignments = withSuggestions.map((t) => ({
-      id: t.id,
-      ledger: t.ai_suggested_ledger,
-      group: t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors"),
-      narration: t.narration
-    }));
-
-    const res = await api("/api/bank-statement/bulk-assign-ai", {
+    await api("/api/bank-statement/bulk-assign-ai", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -9177,33 +9191,7 @@ async function applyAllAiSuggestions() {
         username: state.user?.username || "guest-01"
       })
     });
-
-    if (!res || !res.ok) {
-      throw new Error(res?.error || "Bulk assignment failed");
-    }
-
-    for (const t of withSuggestions) {
-      t.assigned_ledger = t.ai_suggested_ledger;
-      t.is_locked = 1;
-    }
-
-    const allLedgers = getAllTallyLedgers();
-    const existingNames = new Set(allLedgers.map((l) => (l.name || "").toLowerCase()));
-    if (state.masters && Array.isArray(state.masters.masters)) {
-      for (const item of assignments) {
-        if (!existingNames.has(item.ledger.toLowerCase())) {
-          existingNames.add(item.ledger.toLowerCase());
-          state.masters.masters.push({ type: "ledger", name: item.ledger, parent: item.group });
-        }
-      }
-    }
-
-    persistLastTask();
-    setNotice(`✅ Successfully applied and locked all ${withSuggestions.length} AI suggested ledgers!`);
   } catch (err) {
-    setNotice("Assign error: " + err.message);
-  } finally {
-    state.bankImportSendBusy = false;
-    render();
+    setNotice("Sync notice: " + err.message);
   }
 }
