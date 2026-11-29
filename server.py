@@ -3507,20 +3507,29 @@ class DestockHandler(SimpleHTTPRequestHandler):
         if self.path.startswith("/api/tally/sync"):
             username = "guest-01"
             conn = get_connector(username)
-            if conn["online"]:
+            # Find any online connector client
+            active_conn = conn
+            if not active_conn.get("online"):
+                for u_state in CONNECTOR_STATE.values():
+                    if u_state.get("online"):
+                        active_conn = u_state
+                        break
+
+            if active_conn.get("online"):
                 task_id = f"sync_{uuid.uuid4().hex[:8]}"
-                conn["tasks"].append({"id": task_id, "action": "SYNC_MASTERS", "payload": {}})
-                # Wait up to 10 seconds for connector to execute task and post result
-                for _ in range(100):
-                    time.sleep(0.1)
-                    if task_id in conn["completed"]:
-                        res = conn["completed"][task_id]
-                        if res.get("status") == "completed":
-                            json_response(self, {"online": True, "message": f"Successfully synced masters via Tally Automation Connector for {conn.get('activeCompany', '')}.", "counts": master_counts(), "lastSync": now_iso()})
-                        else:
-                            json_response(self, {"online": False, "message": res.get("error", "Sync failed on connector"), "counts": master_counts()})
-                        return
-                json_response(self, {"online": True, "message": "Master sync job queued on Tally Automation Connector.", "counts": master_counts()})
+                active_conn["tasks"].append({"id": task_id, "action": "SYNC_MASTERS", "payload": {}})
+                # Wait up to 25 seconds (with 200ms polls) for connector to execute task and post result
+                for _ in range(125):
+                    time.sleep(0.2)
+                    for u_state in CONNECTOR_STATE.values():
+                        if task_id in u_state.get("completed", {}):
+                            res = u_state["completed"][task_id]
+                            if res.get("status") == "completed":
+                                json_response(self, {"online": True, "taskId": task_id, "message": f"Successfully synced masters via Tally Automation Connector for {active_conn.get('activeCompany', '')}.", "counts": master_counts(), "lastSync": now_iso()})
+                            else:
+                                json_response(self, {"online": False, "taskId": task_id, "message": res.get("error", "Sync failed on connector"), "counts": master_counts()})
+                            return
+                json_response(self, {"online": True, "taskId": task_id, "message": "Master sync job queued on Tally Automation Connector.", "counts": master_counts()})
                 return
 
             json_response(self, sync_tally())
