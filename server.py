@@ -3788,12 +3788,15 @@ class DestockHandler(SimpleHTTPRequestHandler):
             data = read_json(self)
             stmt_id = data.get("statementId")
             custom_key = get_groq_api_key(data.get("apiKey", ""))
+            passed_txns = data.get("transactions", [])
 
             with db() as conn:
-                if stmt_id:
+                if passed_txns:
+                    rows = passed_txns
+                elif stmt_id:
                     rows = rows_to_dicts(conn.execute("SELECT id, row_no, date, narration, deposit, withdrawal FROM bank_transactions WHERE statement_id=? ORDER BY row_no ASC", (stmt_id,)).fetchall())
                 else:
-                    rows = data.get("transactions", [])
+                    rows = []
 
             if not rows:
                 json_response(self, {"ok": False, "error": "No transactions found to analyze", "suggestions": []})
@@ -3822,7 +3825,7 @@ class DestockHandler(SimpleHTTPRequestHandler):
                             "role": "system",
                             "content": (
                                 "You are an expert Indian chartered accountant and TallyPrime master.\n"
-                                "Analyze each bank transaction and suggest:\n"
+                                "Analyze each bank transaction narration sequentially and suggest:\n"
                                 "1. 'ledger': Clean business ledger name (e.g., party name like 'Shine Hair Salon', 'Kalyan Enterprises', or category like 'Bank Charges', 'Electricity Expenses', 'Rent Expenses', 'Fuel Expenses').\n"
                                 "2. 'group': Standard TallyPrime parent group. Choose strictly from:\n"
                                 "   - 'Sundry Debtors' (for customer receipts / money received)\n"
@@ -3879,8 +3882,8 @@ class DestockHandler(SimpleHTTPRequestHandler):
                     except Exception as err2:
                         pass
 
-            # Update database if stmt_id is provided
-            if stmt_id and all_suggestions:
+            # Update database for suggestions
+            if all_suggestions:
                 with db() as conn:
                     for s in all_suggestions:
                         tid = s.get("id")
@@ -3893,6 +3896,63 @@ class DestockHandler(SimpleHTTPRequestHandler):
                             )
 
             json_response(self, {"ok": True, "suggestions": all_suggestions})
+            return
+
+        if self.path.startswith("/api/bank-statement/bulk-assign-ai"):
+            data = read_json(self)
+            stmt_id = data.get("statementId")
+            assignments = data.get("assignments", [])
+            username = str(data.get("username") or "guest-01").strip()
+
+            if not assignments:
+                json_response(self, {"ok": False, "error": "No assignments provided"})
+                return
+
+            conn_client = get_connector(username)
+            with db() as conn:
+                comp_row = conn.execute("SELECT value FROM settings WHERE key='active_company'").fetchone()
+                active_company = comp_row["value"] if comp_row else ""
+                if conn_client.get("activeCompany") and "Offline" not in conn_client["activeCompany"]:
+                    active_company = conn_client["activeCompany"]
+
+                now = now_iso()
+                created_masters = set()
+
+                for item in assignments:
+                    tid = item.get("id")
+                    ledger = (item.get("ledger") or "").strip()
+                    group = (item.get("group") or "Sundry Creditors").strip()
+                    if not tid or not ledger:
+                        continue
+
+                    conn.execute(
+                        "UPDATE bank_transactions SET assigned_ledger=?, is_locked=1, updated_at=? WHERE id=?",
+                        (ledger, now, tid)
+                    )
+
+                    if ledger.lower() not in created_masters:
+                        existing = conn.execute("SELECT id FROM masters WHERE LOWER(name)=?", (ledger.lower(),)).fetchone()
+                        if not existing:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO masters(id, type, name, parent, updated_at) VALUES(?, 'ledger', ?, ?, ?)",
+                                (str(uuid.uuid4()), ledger, group, now)
+                            )
+                            comp_tag = f"<STATICVARIABLES><SVCURRENTCOMPANY>{escape(active_company)}</SVCURRENTCOMPANY></STATICVARIABLES>" if active_company and "Offline" not in active_company and active_company != "Test Company" else ""
+                            built_xml = build_ledger_master_xml(ledger, group)
+                            full_master_xml = f"""<ENVELOPE>
+  <HEADER><TALLYREQUEST>Import Data</TALLYREQUEST></HEADER>
+  <BODY><IMPORTDATA><REQUESTDESC><REPORTNAME>All Masters</REPORTNAME>{comp_tag}</REQUESTDESC>
+  <REQUESTDATA><TALLYMESSAGE xmlns:UDF="TallyUDF">{built_xml}</TALLYMESSAGE></REQUESTDATA>
+  </IMPORTDATA></BODY>
+</ENVELOPE>"""
+                            conn_client["tasks"].append({
+                                "id": f"master_{uuid.uuid4().hex[:8]}",
+                                "action": "CREATE_MASTER",
+                                "payload": {"name": ledger, "type": "ledger", "xml": full_master_xml}
+                            })
+                        created_masters.add(ledger.lower())
+
+            json_response(self, {"ok": True, "count": len(assignments)})
             return
 
         if self.path.startswith("/api/bank-statement/assign"):
