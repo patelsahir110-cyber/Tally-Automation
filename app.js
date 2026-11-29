@@ -4723,6 +4723,41 @@ function renderBankTransactionsTable() {
                 ${isLocked ? `<button class="p-1 text-outline hover:text-rose-400" onclick="unlockBankRows(['${item.id}'])" title="Unlock row"><span class="material-symbols-outlined text-[16px]">lock</span></button>` : `<button class="p-1 text-primary hover:text-primary-fixed" onclick="openNarrationHighlighter('${item.id}')" title="Create New Ledger"><span class="material-symbols-outlined text-[16px]">add_circle</span></button>`}
               </div>
             </td>
+            <!-- Column 1: AI Suggest Ledger -->
+            <td class="p-3">
+              ${item.ai_suggested_ledger ? `
+                <div class="flex items-center gap-1.5 min-w-[160px]">
+                  <span class="w-2 h-2 rounded-full bg-violet-500 animate-pulse shrink-0"></span>
+                  <div>
+                    <div class="font-bold text-on-surface text-xs leading-tight">${escapeHtml(item.ai_suggested_ledger)}</div>
+                    <div class="text-[10px] text-violet-600 font-bold uppercase tracking-wider">${escapeHtml(item.ai_suggested_group || "Sundry Creditors")}</div>
+                  </div>
+                </div>
+              ` : `
+                <span class="text-outline/40 text-[11px] italic">Not analyzed</span>
+              `}
+            </td>
+            <!-- Column 2: Use Ledger (Row Level Create & Use) -->
+            <td class="p-3 text-center">
+              ${item.ai_suggested_ledger ? (
+                (item.assigned_ledger && item.assigned_ledger.toLowerCase() === item.ai_suggested_ledger.toLowerCase()) ? `
+                  <span class="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 flex items-center gap-1 justify-center w-max mx-auto">
+                    <span class="material-symbols-outlined text-[13px]">check</span> In Use
+                  </span>
+                ` : `
+                  <button 
+                    type="button" 
+                    class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                    onclick="useAiSuggestedLedger('${item.id}', '${escapeHtml(item.ai_suggested_ledger).replace(/'/g, "\\'")}', '${escapeHtml(item.ai_suggested_group || "Sundry Debtors").replace(/'/g, "\\'")}')"
+                    title="Accept AI suggestion, create ledger if needed, and lock row">
+                    <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
+                    <span>Use &amp; Lock</span>
+                  </button>
+                `
+              ) : `
+                <span class="text-outline/30 text-xs">—</span>
+              `}
+            </td>
             <td class="p-3">${readinessBadge}</td>
             <td class="p-3 text-right">
               ${item.assigned_ledger && item.send_status !== "sent" ? `<button class="px-2 py-1 rounded bg-primary/20 text-primary hover:bg-primary hover:text-white text-[10px] font-bold uppercase transition-all" onclick="state.bankImportSelectedIds=['${item.id}']; sendBankVouchersToTally('selected')">Send</button>` : ""}
@@ -4752,6 +4787,8 @@ function renderBankTransactionsTable() {
             <th class="p-3 text-right">Withdrawal</th>
             <th class="p-3 text-right">Balance</th>
             <th class="p-3">Assigned Ledger</th>
+            <th class="p-3">AI Suggest Ledger</th>
+            <th class="p-3 text-center">Use Ledger</th>
             <th class="p-3">Status</th>
             <th class="p-3 text-right">Action</th>
           </tr>
@@ -5174,6 +5211,42 @@ function bankImportScreen() {
           <option value="assigned" ${state.bankImportFilterLedgerStatus === "assigned" ? "selected" : ""}>Assigned (Unlocked)</option>
           <option value="locked" ${state.bankImportFilterLedgerStatus === "locked" ? "selected" : ""}>Locked Only</option>
         </select>
+      </div>
+
+      <!-- Groq AI Smart Auto-Suggestion Bar -->
+      <div class="p-3.5 bg-gradient-to-r from-violet-500/10 via-surface-container-low to-indigo-500/10 border border-violet-500/30 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-sm">
+        <div class="flex items-center gap-3">
+          <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-violet-600/25">
+            <span class="material-symbols-outlined text-[22px]">psychology</span>
+          </div>
+          <div>
+            <div class="text-xs font-black text-on-surface flex items-center gap-2">
+              <span>Groq AI Smart Ledger Engine</span>
+              <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-violet-600 text-white uppercase tracking-wider">Fast Llama AI</span>
+            </div>
+            <div class="text-[11px] text-outline font-medium">Auto-analyzes each narration to suggest Debtors, Creditors &amp; Expenses. Apply individually or all in 1 click.</div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2.5 flex-wrap">
+          <button 
+            type="button"
+            class="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:brightness-110 text-white font-black text-xs shadow-md shadow-violet-600/20 flex items-center gap-2 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
+            onclick="runGroqAiAnalysis()"
+            ${state.groqAnalyzing ? 'disabled' : ''}>
+            <span class="material-symbols-outlined text-[18px] ${state.groqAnalyzing ? 'animate-spin' : ''}">auto_awesome</span>
+            <span>${state.groqAnalyzing ? 'Analyzing with Groq AI...' : '✨ Analyze with Groq AI'}</span>
+          </button>
+
+          <button 
+            type="button"
+            class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer"
+            onclick="applyAllAiSuggestions()"
+            title="Apply all AI suggested ledgers across all transactions in 1 click">
+            <span class="material-symbols-outlined text-[18px]">done_all</span>
+            <span>⚡ Use All AI Suggestions</span>
+          </button>
+        </div>
       </div>
 
       <!-- Quick Replace & Assign Ledger to All Filtered Records -->
@@ -8877,6 +8950,176 @@ async function applyQuickReplaceLedgerToFiltered(ledgerArg) {
       }),
     });
     setNotice(`✅ Successfully assigned & locked "${ledgerName}" for all ${targetIds.length} filtered transaction(s)!`);
+    render();
+  } catch (err) {
+    setNotice("Assign error: " + err.message);
+    render();
+  }
+}
+
+
+// ==============================================================================
+// GROQ AI LEDGER SUGGESTION & AUTOMATION ENGINE
+// ==============================================================================
+async function runGroqAiAnalysis() {
+  const stmt = state.bankImportStatement;
+  const allTxns = state.bankImportTransactions || [];
+
+  if (allTxns.length === 0) {
+    alert("Please upload a bank statement PDF first.");
+    return;
+  }
+
+  state.groqAnalyzing = true;
+  setNotice(`🤖 Groq AI is analyzing ${allTxns.length} transactions with Llama AI...`);
+  render();
+
+  try {
+    const res = await api("/api/ai/suggest-ledgers", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        statementId: stmt ? stmt.id : null,
+        transactions: allTxns
+      })
+    });
+
+    if (res && res.suggestions && Array.isArray(res.suggestions)) {
+      const map = {};
+      for (const s of res.suggestions) {
+        if (s.id) map[s.id] = s;
+      }
+      for (const t of allTxns) {
+        if (map[t.id]) {
+          t.ai_suggested_ledger = map[t.id].ledger || "";
+          t.ai_suggested_group = map[t.id].group || "";
+        }
+      }
+      persistLastTask();
+      setNotice(`✅ Groq AI successfully analyzed ${res.suggestions.length} transactions! Suggestions are ready.`);
+    } else {
+      setNotice("Groq AI analysis completed.");
+    }
+  } catch (err) {
+    setNotice("Groq AI Error: " + err.message);
+  } finally {
+    state.groqAnalyzing = false;
+    render();
+  }
+}
+
+async function useAiSuggestedLedger(id, ledgerName, groupName) {
+  if (!ledgerName) return;
+  const txn = (state.bankImportTransactions || []).find((t) => t.id === id);
+  if (!txn) return;
+
+  const allLedgers = getAllTallyLedgers();
+  const exists = allLedgers.some((l) => (l.name || "").toLowerCase() === ledgerName.toLowerCase());
+
+  // Create ledger in TallyPrime masters if it does not exist yet
+  if (!exists) {
+    try {
+      await api("/api/masters/create", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          type: "ledger",
+          name: ledgerName,
+          parent: groupName || (txn.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors")
+        })
+      });
+      if (state.masters && Array.isArray(state.masters.masters)) {
+        state.masters.masters.push({ type: "ledger", name: ledgerName, parent: groupName });
+      }
+    } catch (e) {
+      console.warn("Ledger creation notice:", e);
+    }
+  }
+
+  // Assign and lock transaction
+  txn.assigned_ledger = ledgerName;
+  txn.is_locked = 1;
+  persistLastTask();
+  renderBankImportTableContainer();
+
+  try {
+    await api("/api/bank-statement/assign", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
+        transactionIds: [id],
+        ledger: ledgerName,
+        lock: true,
+        createRule: true,
+        rulePattern: txn.narration,
+        autoMatchAll: false
+      })
+    });
+    setNotice(`✅ Assigned AI suggested ledger "${ledgerName}" & locked row!`);
+    render();
+  } catch (err) {
+    setNotice("Assign error: " + err.message);
+    render();
+  }
+}
+
+async function applyAllAiSuggestions() {
+  const allTxns = state.bankImportTransactions || [];
+  const withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.send_status !== "sent");
+
+  if (withSuggestions.length === 0) {
+    alert("No AI suggestions available yet. Please click '✨ Analyze with Groq AI' first!");
+    return;
+  }
+
+  setNotice(`⏳ Applying ${withSuggestions.length} AI suggested ledgers across transactions...`);
+
+  const allLedgers = getAllTallyLedgers();
+  const existingNames = new Set(allLedgers.map((l) => (l.name || "").toLowerCase()));
+
+  for (const t of withSuggestions) {
+    const lName = t.ai_suggested_ledger;
+    const gName = t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors");
+
+    if (!existingNames.has(lName.toLowerCase())) {
+      existingNames.add(lName.toLowerCase());
+      try {
+        await api("/api/masters/create", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ type: "ledger", name: lName, parent: gName })
+        });
+        if (state.masters && Array.isArray(state.masters.masters)) {
+          state.masters.masters.push({ type: "ledger", name: lName, parent: gName });
+        }
+      } catch (e) {}
+    }
+
+    t.assigned_ledger = lName;
+    t.is_locked = 1;
+  }
+
+  persistLastTask();
+  render();
+
+  try {
+    for (const t of withSuggestions) {
+      await api("/api/bank-statement/assign", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
+          transactionIds: [t.id],
+          ledger: t.ai_suggested_ledger,
+          lock: true,
+          createRule: true,
+          rulePattern: t.narration,
+          autoMatchAll: false
+        })
+      });
+    }
+    setNotice(`✅ Successfully applied and locked all ${withSuggestions.length} AI suggested ledgers!`);
     render();
   } catch (err) {
     setNotice("Assign error: " + err.message);
