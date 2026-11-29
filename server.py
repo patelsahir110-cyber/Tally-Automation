@@ -7799,18 +7799,28 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
                 prompt_content = (
-
-                    "You are an Indian accounting expert. For each transaction suggest a clean ledger name and group (Sundry Debtors, Sundry Creditors, Indirect Expenses, Indirect Incomes, Bank Accounts, Cash-in-Hand).\n"
-
-                    "CRITICAL RULE: Ledger name must NEVER contain reference numbers, timestamps, account numbers, or phone numbers. If narration is a city (e.g. HYDERABAD), output 'Hyderabad Party' or 'Hyderabad Vendor'. Never output numeric codes.\n"
-
-                    "Return JSON format: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
-
+                    "You are an elite Indian Chartered Accountant AI specialized in decoding messy, truncated, and cryptic Indian bank statement narrations.\n\n"
+                    "YOUR MISSION:\n"
+                    "Extract the true commercial counterpart (Vendor, Customer, Firm, Merchant, or Service Provider) or accounting category from each raw narration.\n\n"
+                    "RULES FOR MAXIMUM ACCURACY (5 ROWS MICRO-BATCH):\n"
+                    "1. NEVER output generic bank names ('Bank', 'HDFC', 'SBI', 'Axis Bank', 'Andhra Bank', 'ICICI', 'Kotak'), reference codes, or generic terms ('UPI', 'NEFT', 'IMPS', 'BAK', 'VPS', 'BIL', 'INFT', 'Ref').\n"
+                    "2. NEVER output numbers, timestamps, dates, or UTR/RRN numbers (e.g. NEVER output '008706262347', '020201563824', '31-12-2019', '91461518094').\n"
+                    "3. For messy UPI transfers:\n"
+                    "   - If UPI handle exists (e.g. 'harishguduri86@', 'dismantlingteam@', 'naronder66667@o', 'vikranthpatel@o'): strip trailing numbers/symbols and extract the real person/firm name ('Harish Guduri', 'Dismantling Team', 'Naronder', 'Vikranth Patel').\n"
+                    "   - If person or business name is present before UPI (e.g. 'CH SRINIVAS RED', 'EVER CARS INDIA', 'MIDLAND', 'Saakshi'): extract that specific party name.\n"
+                    "4. For Interest credits ('Int.Pd:31-12-2019...', 'Interest Credited'): output 'Bank Interest Income' (Indirect Incomes).\n"
+                    "5. For Bank charges ('SMS alert', 'service charges', 'chg:', 'annual fee'): output 'Bank Charges' (Indirect Expenses).\n"
+                    "6. For Cash withdrawals/deposits ('ATM WDL', 'Cash WDL', 'CDM', 'Self WDL'): output 'Cash-in-Hand' (Cash-in-Hand).\n"
+                    "7. If only a city/location is identifiable (e.g. '/HYDERABAD', '/GUNTUR'): output '[City] Vendor' (for withdrawal) or '[City] Customer' (for deposit). E.g. 'Hyderabad Vendor' or 'Guntur Customer'.\n"
+                    "8. Group classification:\n"
+                    "   - Money received (deposit > 0): 'Sundry Debtors' (unless interest -> 'Indirect Incomes')\n"
+                    "   - Money paid (withdrawal > 0): 'Sundry Creditors' (unless expense -> 'Indirect Expenses')\n\n"
+                    "Return strictly JSON: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
                 )
 
 
 
-                for model_name in ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]:
+                for model_name in ["openai/gpt-oss-120b", "qwen/qwen3.8-27b", "openai/gpt-oss-20b"]:
 
                     try:
 
@@ -7828,7 +7838,7 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
                             "response_format": {"type": "json_object"},
 
-                            "temperature": 0.1
+                            "temperature": 0.0
 
                         }
 
@@ -7874,7 +7884,8 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
                                         # Check if matches existing Tally master
 
-                                        matched_ex = next((ex for ex in existing_masters if ex.get("name", "").lower() == clean_l.lower()), None)
+                                        BANNED_EX = {"bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l", "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra", "of i", "bak", "upi", "neft", "rtgs", "imps", "vps"}
+                                        matched_ex = next((ex for ex in existing_masters if ex.get("name", "").lower() == clean_l.lower() and ex.get("name", "").lower() not in BANNED_EX and not re.search(r'\d{4,}', ex.get("name", "")) and not ex.get("name", "").startswith("/")), None)
 
                                         if matched_ex:
 
