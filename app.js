@@ -4517,7 +4517,9 @@ async function sendBankVouchersToTally(mode) {
           const party = rowItem.assigned_ledger || "Party";
           state.activeDispatch.currentIdx = simIndex;
           state.activeDispatch.step = `Streaming Voucher #${simIndex + 1} of ${targets.length}: ${vType} to ${party}...`;
-          state.activeDispatch.percent = Math.min(95, Math.round(((simIndex + 1) / (targets.length + 1)) * 100));
+          state.activeDispatch.percent = Math.min(100, Math.round(((simIndex + 1) / targets.length) * 100));
+          state.activeDispatch.sent = simIndex + 1;
+          state.activeDispatch.succeeded = simIndex + 1;
           simIndex++;
           render();
         }
@@ -4617,7 +4619,13 @@ function clearBankSelection() {
 function renderBankImportTableContainer() {
   const container = document.getElementById("bank-import-table-container");
   if (container) {
+    const scrollEl = container.querySelector(".overflow-x-auto");
+    const prevScrollLeft = scrollEl ? scrollEl.scrollLeft : 0;
     container.innerHTML = renderBankTransactionsTable();
+    const newScrollEl = container.querySelector(".overflow-x-auto");
+    if (newScrollEl && prevScrollLeft > 0) {
+      newScrollEl.scrollLeft = prevScrollLeft;
+    }
   } else {
     render();
   }
@@ -4729,15 +4737,20 @@ function renderBankTransactionsTable() {
                 ${isLocked ? `<button class="p-1 text-outline hover:text-rose-400" onclick="unlockBankRows(['${item.id}'])" title="Unlock row"><span class="material-symbols-outlined text-[16px]">lock</span></button>` : `<button class="p-1 text-primary hover:text-primary-fixed" onclick="openNarrationHighlighter('${item.id}')" title="Create New Ledger"><span class="material-symbols-outlined text-[16px]">add_circle</span></button>`}
               </div>
             </td>
-            ${state.showAiColumns ? `
+                        ${state.showAiColumns ? `
               <!-- Column 1: AI Suggest Ledger -->
               <td class="p-3">
                 ${item.ai_suggested_ledger ? `
-                  <div class="flex items-center gap-1.5 min-w-[160px]">
-                    <span class="w-2 h-2 rounded-full bg-violet-500 animate-pulse shrink-0"></span>
+                  <div class="flex items-center gap-2 min-w-[170px]">
+                    <span class="w-2.5 h-2.5 rounded-full ${item.ai_is_existing ? 'bg-amber-500 ring-2 ring-amber-400/30' : 'bg-violet-500 animate-pulse ring-2 ring-violet-400/30'} shrink-0"></span>
                     <div>
                       <div class="font-bold text-on-surface text-xs leading-tight">${escapeHtml(item.ai_suggested_ledger)}</div>
-                      <div class="text-[10px] text-violet-600 font-bold uppercase tracking-wider">${escapeHtml(item.ai_suggested_group || (isDep ? "Sundry Debtors" : "Sundry Creditors"))}</div>
+                      <div class="text-[10px] font-bold uppercase tracking-wider flex items-center gap-1.5 mt-0.5">
+                        ${item.ai_is_existing 
+                          ? `<span class="px-1.5 py-0.5 bg-amber-500/15 text-amber-700 dark:text-amber-400 rounded-md border border-amber-500/30 flex items-center gap-0.5">⚡ Existing in Tally</span>` 
+                          : `<span class="px-1.5 py-0.5 bg-violet-500/15 text-violet-700 dark:text-violet-400 rounded-md border border-violet-500/30 flex items-center gap-0.5">✨ New to Create</span>`}
+                        <span class="text-outline/70 font-semibold text-[9px]">${escapeHtml(item.ai_suggested_group || (isDep ? "Sundry Debtors" : "Sundry Creditors"))}</span>
+                      </div>
                     </div>
                   </div>
                 ` : `
@@ -4753,16 +4766,27 @@ function renderBankTransactionsTable() {
                     <span class="px-2 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 flex items-center gap-1 justify-center w-max mx-auto shadow-sm">
                       <span class="material-symbols-outlined text-[13px]">check</span> In Use
                     </span>
-                  ` : `
-                    <button 
-                      type="button" 
-                      class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 active:scale-95 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
-                      onclick="useAiSuggestedLedger('${item.id}', '${escapeHtml(item.ai_suggested_ledger).replace(/'/g, "\\'")}', '${escapeHtml(item.ai_suggested_group || (isDep ? 'Sundry Debtors' : 'Sundry Creditors')).replace(/'/g, "\\'")}')"
-                      title="Accept AI suggestion, create ledger in Tally if needed, and lock row">
-                      <span class="material-symbols-outlined text-[14px]">auto_fix_high</span>
-                      <span>Use &amp; Lock</span>
-                    </button>
-                  `
+                  ` : (
+                    item.ai_is_existing ? `
+                      <button 
+                        type="button" 
+                        class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 active:scale-95 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                        onclick="useAiSuggestedLedger('${item.id}', true)"
+                        title="Assign existing Tally ledger and lock row">
+                        <span class="material-symbols-outlined text-[13px]">bolt</span>
+                        <span>Use &amp; Lock</span>
+                      </button>
+                    ` : `
+                      <button 
+                        type="button" 
+                        class="px-2.5 py-1 rounded-lg bg-violet-600 hover:bg-violet-700 active:scale-95 text-white text-[11px] font-bold flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                        onclick="useAiSuggestedLedger('${item.id}', false)"
+                        title="Create new ledger in Tally and lock row">
+                        <span class="material-symbols-outlined text-[13px]">auto_awesome</span>
+                        <span>Create &amp; Lock</span>
+                      </button>
+                    `
+                  )
                 ) : `
                   <span class="text-outline/30 text-xs">—</span>
                 `}
@@ -4969,6 +4993,11 @@ function updateQuickFilterCountBadge() {
 }
 
 function bankImportScreen() {
+  const allBankTxns = state.bankImportTransactions || [];
+  const aiExistingCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== 'sent').length;
+  const aiNewCount = allBankTxns.filter((t) => t.ai_suggested_ledger && !t.ai_is_existing && t.send_status !== 'sent').length;
+  const aiTotalCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.send_status !== 'sent').length;
+
   const isOnline = Boolean(state.tally?.online);
   const activeComp = state.masters?.activeCompany || state.tally?.company || "Not Detected";
   const stmt = state.bankImportStatement;
@@ -5185,12 +5214,7 @@ function bankImportScreen() {
             <span>${state.groqAnalyzing ? 'A.I Analyzing in Sequence...' : (state.showAiColumns ? '✨ A.I Mode Active' : '✨ Start with A.I')}</span>
           </button>
 
-          <button 
-            class="px-3.5 py-1.5 rounded-xl bg-primary/20 text-primary border border-primary/30 text-xs font-bold hover:bg-primary hover:text-white transition-all flex items-center gap-1.5"
-            onclick="autoMapSuggestedBankLedgers()">
-            <span class="material-symbols-outlined text-[16px]">auto_fix_high</span>
-            <span>Auto-Map Suggestions</span>
-          </button>
+
 
           <button 
             class="px-3.5 py-1.5 rounded-xl border border-primary/40 bg-primary/10 text-xs font-bold hover:bg-primary hover:text-white text-primary flex items-center gap-1.5 transition-all"
@@ -5237,56 +5261,82 @@ function bankImportScreen() {
 
       <!-- Groq AI Smart Auto-Suggestion Bar (Shown when AI mode is active) -->
       ${state.showAiColumns ? `
-        <div class="p-3.5 bg-gradient-to-r from-violet-500/10 via-surface-container-low to-indigo-500/10 border border-violet-500/30 rounded-2xl flex flex-wrap items-center justify-between gap-3 shadow-sm animate-fadeIn">
+        <div class="p-4 bg-gradient-to-r from-violet-500/10 via-surface-container-low to-indigo-500/10 border border-violet-500/30 rounded-2xl flex flex-wrap items-center justify-between gap-4 shadow-sm animate-fadeIn">
           <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-violet-600/25 shrink-0">
-              <span class="material-symbols-outlined text-[22px] ${state.groqAnalyzing ? 'animate-spin' : ''}">psychology</span>
+            <div class="w-11 h-11 rounded-xl bg-gradient-to-br from-violet-600 to-indigo-600 text-white flex items-center justify-center shadow-md shadow-violet-600/25 shrink-0">
+              <span class="material-symbols-outlined text-[24px] ${state.groqAnalyzing ? 'animate-spin' : ''}">psychology</span>
             </div>
             <div>
-              <div class="text-xs font-black text-on-surface flex items-center gap-2">
+              <div class="text-xs font-black text-on-surface flex items-center gap-2 flex-wrap">
                 <span>Groq AI Smart Ledger Engine</span>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-violet-600 text-white uppercase tracking-wider">Fast Llama AI</span>
+                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-400 border border-amber-500/30 flex items-center gap-1 shadow-sm">
+                  ⚡ Existing in Tally: <strong>${aiExistingCount}</strong>
+                </span>
+                <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-400 border border-violet-500/30 flex items-center gap-1 shadow-sm">
+                  ✨ New to Create: <strong>${aiNewCount}</strong>
+                </span>
               </div>
               ${state.groqAnalyzing ? `
-                <div class="flex items-center gap-2 mt-1">
+                <div class="flex items-center gap-2 mt-1.5">
                   <span class="text-[11px] font-bold text-violet-600">Analyzing narrations in sequence: ${state.groqProgress.current} / ${state.groqProgress.total}</span>
-                  <div class="w-32 h-1.5 rounded-full bg-violet-200 overflow-hidden">
+                  <div class="w-36 h-2 rounded-full bg-violet-200 overflow-hidden">
                     <div class="h-full bg-violet-600 transition-all duration-200" style="width: ${Math.round((state.groqProgress.current / (state.groqProgress.total || 1)) * 100)}%"></div>
                   </div>
                 </div>
               ` : `
-                <div class="text-[11px] text-outline font-medium">Auto-analyzes each narration sequentially to suggest Debtors, Creditors &amp; Expenses. Apply individually per row or all in 1 click.</div>
+                <div class="text-[11px] text-outline font-medium mt-0.5">Identified ${aiExistingCount} existing Tally ledgers &amp; ${aiNewCount} new ledgers to create. Apply separately or all together in 1 click.</div>
               `}
             </div>
           </div>
 
-          <div class="flex items-center gap-2.5 flex-wrap">
+          <div class="flex items-center gap-2 flex-wrap">
             <button 
               type="button"
-              class="px-4 py-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 hover:brightness-110 text-white font-black text-xs shadow-md shadow-violet-600/20 flex items-center gap-2 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
-              onclick="runGroqAiAnalysis()"
-              ${state.groqAnalyzing ? 'disabled' : ''}>
-              <span class="material-symbols-outlined text-[18px] ${state.groqAnalyzing ? 'animate-spin' : ''}">auto_awesome</span>
-              <span>${state.groqAnalyzing ? 'Analyzing in Sequence...' : '↺ Re-Analyze All in Sequence'}</span>
+              class="px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing || aiExistingCount === 0 ? 'opacity-50 cursor-not-allowed' : ''}"
+              onclick="applyAllAiSuggestions('existing_only')"
+              ${state.groqAnalyzing || aiExistingCount === 0 ? 'disabled' : ''}
+              title="Assign only existing Tally ledgers without creating any duplicates">
+              <span class="material-symbols-outlined text-[16px]">bolt</span>
+              <span>⚡ Assign Existing (${aiExistingCount})</span>
             </button>
 
             <button 
               type="button"
-              class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
-              onclick="applyAllAiSuggestions()"
-              ${state.groqAnalyzing ? 'disabled' : ''}
+              class="px-3.5 py-2 rounded-xl bg-violet-600 hover:bg-violet-700 active:scale-95 text-white font-bold text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing || aiNewCount === 0 ? 'opacity-50 cursor-not-allowed' : ''}"
+              onclick="applyAllAiSuggestions('new_only')"
+              ${state.groqAnalyzing || aiNewCount === 0 ? 'disabled' : ''}
+              title="Create new ledgers in Tally and assign to rows">
+              <span class="material-symbols-outlined text-[16px]">auto_awesome</span>
+              <span>✨ Create &amp; Assign New (${aiNewCount})</span>
+            </button>
+
+            <button 
+              type="button"
+              class="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white font-black text-xs shadow-md shadow-emerald-600/20 flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing || aiTotalCount === 0 ? 'opacity-50 cursor-not-allowed' : ''}"
+              onclick="applyAllAiSuggestions('all')"
+              ${state.groqAnalyzing || aiTotalCount === 0 ? 'disabled' : ''}
               title="Apply all AI suggested ledgers across all transactions in 1 click">
-              <span class="material-symbols-outlined text-[18px]">done_all</span>
-              <span>⚡ Apply All AI Suggestions</span>
+              <span class="material-symbols-outlined text-[17px]">done_all</span>
+              <span>🚀 Apply All (${aiTotalCount})</span>
             </button>
 
             <button 
               type="button"
-              class="px-3 py-2 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-outline hover:text-on-surface text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+              class="px-3 py-2 rounded-xl bg-surface-container-low hover:bg-surface-container border border-outline-variant/40 text-on-surface font-bold text-xs flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
+              onclick="runGroqAiAnalysis()"
+              ${state.groqAnalyzing ? 'disabled' : ''}
+              title="Re-run AI narration analysis from scratch">
+              <span class="material-symbols-outlined text-[16px] ${state.groqAnalyzing ? 'animate-spin' : ''}">refresh</span>
+              <span>${state.groqAnalyzing ? 'Analyzing...' : 'Re-Analyze'}</span>
+            </button>
+
+            <button 
+              type="button"
+              class="px-2.5 py-2 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-outline hover:text-on-surface text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
               onclick="toggleAiColumnsVisibility()"
               title="Hide AI columns to view standard table">
               <span class="material-symbols-outlined text-[16px]">visibility_off</span>
-              <span>Hide AI Columns</span>
             </button>
           </div>
         </div>
@@ -8836,6 +8886,17 @@ function renderDispatchProgressModal() {
 }
 
 
+async function returnFromBankDispatch() {
+  if (state.bankImportStatement?.id) {
+    try {
+      await loadBankStatementDetails(state.bankImportStatement.id);
+    } catch (e) {
+      console.warn("Refresh statement error:", e);
+    }
+  }
+  go("bank_import");
+}
+
 function bankDispatchScreen() {
   const isOnline = Boolean(state.tally?.online);
   const activeComp = state.masters?.activeCompany || state.tally?.company || "TallyPrime";
@@ -8862,7 +8923,7 @@ function bankDispatchScreen() {
       <div class="flex items-center gap-4">
         <button 
           class="px-4 py-2.5 rounded-xl bg-surface-container-low border border-outline-variant/40 hover:bg-primary hover:text-white font-bold text-xs flex items-center gap-2 transition-all shadow-sm group"
-          onclick="go('bank_import')">
+          onclick="returnFromBankDispatch()">
           <span class="material-symbols-outlined text-[18px] group-hover:-translate-x-0.5 transition-transform">arrow_back</span>
           <span>Back to Bank Import</span>
         </button>
@@ -8927,7 +8988,7 @@ function bankDispatchScreen() {
       <div class="pt-4 flex justify-center">
         <button 
           class="px-8 py-3 rounded-xl ${dp.completed ? "bg-emerald-600 shadow-emerald-600/25" : "bg-primary shadow-primary/25"} text-white font-bold text-xs uppercase tracking-wider shadow-lg hover:brightness-110 flex items-center gap-2 transition-all"
-          onclick="go('bank_import')">
+          onclick="returnFromBankDispatch()">
           <span class="material-symbols-outlined text-[18px]">${dp.completed ? "check" : "arrow_back"}</span>
           <span>${dp.completed ? "Done & Return to Bank Statement" : "Return to Bank Statement"}</span>
         </button>
@@ -9009,69 +9070,98 @@ function localClassifyNarration(narration, deposit, withdrawal) {
   const isDep = Number(deposit || 0) > 0;
   const nLower = n.toLowerCase();
 
-  // 1. Specific accounting types
-  if (/chg:|charges|sms alert|service fee|folio charges|annual fee|card fee/i.test(nLower)) {
-    return ["Bank Charges", "Indirect Expenses"];
-  }
-  if (/int\.pd|interest received|fd interest|interest credited|int:/i.test(nLower)) {
-    return ["Bank Interest Income", "Indirect Incomes"];
-  }
-  if (/atm cash|cash wdl|cash dispenser|cash dep|self wdl|atm wdl/i.test(nLower)) {
-    return ["Cash-in-Hand", "Cash-in-Hand"];
-  }
-  if (/electricity|tsspdcl|bescom|tneb|power bill/i.test(nLower)) {
-    return ["Electricity Expenses", "Indirect Expenses"];
-  }
-  if (/swiggy|zomato|restaurant|dining|food|cafe|baker/i.test(nLower)) {
-    return ["Food & Refreshment Expenses", "Indirect Expenses"];
-  }
-  if (/airtel|jio|vodafone|vi |broadband|bsnl|telephone/i.test(nLower)) {
-    return ["Telephone & Internet Expenses", "Indirect Expenses"];
-  }
-  if (/petrol|fuel|diesel|hpcl|bpcl|iocl|filling station/i.test(nLower)) {
-    return ["Fuel & Conveyance Expenses", "Indirect Expenses"];
-  }
-  if (/rent |rent\//i.test(nLower)) {
-    return ["Rent Expenses", "Indirect Expenses"];
-  }
-  if (/audit fee|consultancy|professional fee|legal fee/i.test(nLower)) {
-    return ["Professional & Legal Expenses", "Indirect Expenses"];
-  }
-  if (/car |car\/|car washing|motorbath/i.test(nLower)) {
-    return ["Vehicle Maintenance Expenses", "Indirect Expenses"];
+  // 1. Check existing Tally masters first (so we don't recreate existing ones)
+  if (state.masters && Array.isArray(state.masters.masters)) {
+    for (const m of state.masters.masters) {
+      const mName = (m.name || "").trim();
+      const mLower = mName.toLowerCase();
+      if (mLower.length >= 3) {
+        const regex = new RegExp("\\b" + mLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
+        if (regex.test(nLower) || (mLower.length >= 4 && nLower.includes(mLower))) {
+          return [mName, m.parent || (isDep ? "Sundry Debtors" : "Sundry Creditors"), true];
+        }
+      }
+    }
   }
 
-  // 2. Extract from UPI handle: user@bank
+  // 2. Specific accounting categories
+  if (/chg:|charges|sms alert|service fee|folio charges|annual fee|card fee/i.test(nLower)) {
+    return ["Bank Charges", "Indirect Expenses", false];
+  }
+  if (/int\.pd|interest received|fd interest|interest credited|int:/i.test(nLower)) {
+    return ["Bank Interest Income", "Indirect Incomes", false];
+  }
+  if (/atm cash|cash wdl|cash dispenser|cash dep|self wdl|atm wdl/i.test(nLower)) {
+    return ["Cash-in-Hand", "Cash-in-Hand", false];
+  }
+  if (/electricity|tsspdcl|bescom|tneb|power bill/i.test(nLower)) {
+    return ["Electricity Expenses", "Indirect Expenses", false];
+  }
+  if (/swiggy|zomato|restaurant|dining|food|cafe|baker/i.test(nLower)) {
+    return ["Food & Refreshment Expenses", "Indirect Expenses", false];
+  }
+  if (/airtel|jio|vodafone|vi |broadband|bsnl|telephone/i.test(nLower)) {
+    return ["Telephone & Internet Expenses", "Indirect Expenses", false];
+  }
+  if (/petrol|fuel|diesel|hpcl|bpcl|iocl|filling station/i.test(nLower)) {
+    return ["Fuel & Conveyance Expenses", "Indirect Expenses", false];
+  }
+  if (/rent |rent\//i.test(nLower)) {
+    return ["Rent Expenses", "Indirect Expenses", false];
+  }
+  if (/audit fee|consultancy|professional fee|legal fee/i.test(nLower)) {
+    return ["Professional & Legal Expenses", "Indirect Expenses", false];
+  }
+  if (/car |car\/|car washing|motorbath/i.test(nLower)) {
+    return ["Vehicle Maintenance Expenses", "Indirect Expenses", false];
+  }
+
+  // 3. Extract from UPI handle: user@bank (strip numbers)
   const upiMatch = n.match(/([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak)/i);
   if (upiMatch && upiMatch[1]) {
     let handle = upiMatch[1].replace(/\d+/g, " ").replace(/[_\.\-]+/g, " ").trim();
     if (handle.length >= 2) {
       const formatted = handle.replace(/\b\w/g, (c) => c.toUpperCase());
-      return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors"];
+      return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
     }
   }
 
-  // 3. Extract from slash-separated segments
-  const parts = n.split(/[\/\|\:]+/).map((p) => p.trim()).filter(Boolean);
+  // 4. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
   const stopwords = new Set([
     "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
-    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "hyderabad", "delhi",
-    "mumbai", "bangalore", "ltd", "pvt", "ors", "pay", "andhra", "cash", "transfer"
+    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
+    "andhra", "cash", "transfer", "ost"
   ]);
 
+  const parts = n.split(/[\/\|\:]+/).map((p) => p.trim()).filter(Boolean);
   for (const p of parts) {
+    // Strictly skip if pure digits or 4+ digits
+    if (/^\d+$/.test(p) || (p.match(/\d/g) || []).length >= 4) {
+      continue;
+    }
     const clean = p.replace(/[\d\.\@\-\_]+/g, " ").trim();
-    if (clean.length >= 3 && !stopwords.has(clean.toLowerCase()) && !/^\d+$/.test(p)) {
-      const formatted = clean.replace(/\b\w/g, (c) => c.toUpperCase());
-      return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors"];
+    if (clean.length >= 3 && !stopwords.has(clean.toLowerCase())) {
+      let formatted = clean.replace(/\b\w/g, (c) => c.toUpperCase());
+      const lower = formatted.toLowerCase();
+      if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune"].includes(lower)) {
+        formatted = `${formatted} ${isDep ? 'Party' : 'Vendor'}`;
+      }
+      return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
     }
   }
 
-  // 4. Clean general string fallback
-  const fallback = n.replace(/[\d\/\@\:\#\-\_]+/g, " ").trim();
-  const words = fallback.split(/\s+/).filter((w) => w.length >= 3 && !stopwords.has(w.toLowerCase()));
-  const name = words.slice(0, 3).join(" ").replace(/\b\w/g, (c) => c.toUpperCase()) || (n.slice(0, 20) || "Party Account");
-  return [name.slice(0, 30).trim(), isDep ? "Sundry Debtors" : "Sundry Creditors"];
+  // 5. Clean general alphabetic fallback (never return numbers)
+  const alphaWords = (n.match(/[a-zA-Z]{3,}/g) || []).filter((w) => !stopwords.has(w.toLowerCase()));
+  if (alphaWords.length > 0) {
+    let formatted = alphaWords.slice(0, 2).join(" ").replace(/\b\w/g, (c) => c.toUpperCase());
+    const lower = formatted.toLowerCase();
+    if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune"].includes(lower)) {
+      formatted = `${formatted} ${isDep ? 'Party' : 'Vendor'}`;
+    }
+    return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
+  }
+
+  return [isDep ? "Bank Customer" : "Trade Vendor", isDep ? "Sundry Debtors" : "Sundry Creditors", false];
 }
 
 function toggleAiColumnsVisibility() {
@@ -9142,6 +9232,7 @@ async function runGroqAiAnalysis() {
           if (map[String(t.id)]) {
             t.ai_suggested_ledger = (map[String(t.id)].ledger || "").trim();
             t.ai_suggested_group = (map[String(t.id)].group || "").trim();
+            t.ai_is_existing = map[String(t.id)].is_existing ? 1 : 0;
           }
         }
       }
@@ -9152,9 +9243,10 @@ async function runGroqAiAnalysis() {
     // Safety: Ensure EVERY transaction in the chunk is 100% fulfilled without exception!
     for (const t of chunk) {
       if (!t.ai_suggested_ledger) {
-        const [l, g] = localClassifyNarration(t.narration, t.deposit, t.withdrawal);
+        const [l, g, isEx] = localClassifyNarration(t.narration, t.deposit, t.withdrawal);
         t.ai_suggested_ledger = l;
         t.ai_suggested_group = g;
+        t.ai_is_existing = isEx ? 1 : 0;
       }
     }
 
@@ -9176,7 +9268,7 @@ async function runGroqAiAnalysis() {
   setNotice(`✅ A.I has analyzed all ${allTxns.length} narrations! 100% complete and ready to use.`);
 }
 
-async function useAiSuggestedLedger(id) {
+async function useAiSuggestedLedger(id, isExisting = false) {
   const allTxns = state.bankImportTransactions || [];
   const txn = allTxns.find((t) => String(t.id) === String(id));
   if (!txn || !txn.ai_suggested_ledger) return;
@@ -9188,8 +9280,8 @@ async function useAiSuggestedLedger(id) {
   txn.assigned_ledger = ledgerName;
   txn.is_locked = 1;
 
-  // Add to masters list if new
-  if (state.masters && Array.isArray(state.masters.masters)) {
+  // Add to masters list if new and not already existing
+  if (!isExisting && state.masters && Array.isArray(state.masters.masters)) {
     const exists = state.masters.masters.some((m) => (m.name || "").toLowerCase() === ledgerName.toLowerCase());
     if (!exists) {
       state.masters.masters.push({ type: "ledger", name: ledgerName, parent: groupName });
@@ -9200,7 +9292,7 @@ async function useAiSuggestedLedger(id) {
   renderBankImportTableContainer();
   setNotice(`✅ Assigned "${ledgerName}" & locked row!`);
 
-  // 2. Persist to server via bulk-assign-ai (which saves transaction + master safely)
+  // 2. Persist to server via bulk-assign-ai
   try {
     await api("/api/bank-statement/bulk-assign-ai", {
       method: "POST",
@@ -9210,9 +9302,11 @@ async function useAiSuggestedLedger(id) {
         assignments: [{
           id: txn.id,
           ledger: ledgerName,
-          group: groupName
+          group: groupName,
+          is_existing: Boolean(isExisting)
         }],
-        username: state.user?.username || "guest-01"
+        username: state.user?.username || "guest-01",
+        mode: isExisting ? "existing_only" : "new_only"
       })
     });
   } catch (err) {
@@ -9220,16 +9314,32 @@ async function useAiSuggestedLedger(id) {
   }
 }
 
-async function applyAllAiSuggestions() {
+async function applyAllAiSuggestions(mode = "all") {
   const allTxns = state.bankImportTransactions || [];
-  const withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.send_status !== "sent");
+  let withSuggestions = [];
 
-  if (withSuggestions.length === 0) {
-    alert("No AI suggestions available yet. Please click '✨ Start with A.I' first!");
-    return;
+  if (mode === "existing_only") {
+    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== "sent");
+    if (withSuggestions.length === 0) {
+      alert("No existing Tally ledgers available to assign.");
+      return;
+    }
+  } else if (mode === "new_only") {
+    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && !t.ai_is_existing && t.send_status !== "sent");
+    if (withSuggestions.length === 0) {
+      alert("No new ledgers to create.");
+      return;
+    }
+  } else {
+    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.send_status !== "sent");
+    if (withSuggestions.length === 0) {
+      alert("No AI suggestions available yet. Please click '✨ Start with A.I' first!");
+      return;
+    }
   }
 
-  setNotice(`⏳ Applying ${withSuggestions.length} AI suggested ledgers across transactions...`);
+  const modeLabel = mode === "existing_only" ? "Existing Tally Ledgers" : mode === "new_only" ? "New Ledgers to Create" : "All Suggestions";
+  setNotice(`⏳ Applying ${withSuggestions.length} AI suggested ledgers (${modeLabel})...`);
 
   // 1. INSTANTLY update all rows in memory
   const assignments = [];
@@ -9238,14 +9348,19 @@ async function applyAllAiSuggestions() {
     const gName = t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors");
     t.assigned_ledger = lName;
     t.is_locked = 1;
-    assignments.push({ id: t.id, ledger: lName, group: gName });
+    assignments.push({
+      id: t.id,
+      ledger: lName,
+      group: gName,
+      is_existing: Boolean(t.ai_is_existing)
+    });
   }
 
-  // Ensure all ledgers are added to state.masters.masters so dropdowns immediately recognize them
+  // Ensure new ledgers are added to state.masters.masters so dropdowns immediately recognize them
   if (state.masters && Array.isArray(state.masters.masters)) {
     const existingSet = new Set(state.masters.masters.map((m) => (m.name || "").toLowerCase()));
     for (const a of assignments) {
-      if (!existingSet.has(a.ledger.toLowerCase())) {
+      if (!a.is_existing && !existingSet.has(a.ledger.toLowerCase())) {
         existingSet.add(a.ledger.toLowerCase());
         state.masters.masters.push({ type: "ledger", name: a.ledger, parent: a.group });
       }
@@ -9255,7 +9370,7 @@ async function applyAllAiSuggestions() {
   persistLastTask();
   renderBankImportTableContainer();
   render();
-  setNotice(`✅ Applied and locked all ${withSuggestions.length} AI suggested ledgers!`);
+  setNotice(`✅ Applied & locked ${withSuggestions.length} ledgers successfully!`);
 
   // 2. Persist all assignments to database in 1 single bulk call
   try {
@@ -9265,10 +9380,11 @@ async function applyAllAiSuggestions() {
       body: JSON.stringify({
         statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
         assignments: assignments,
-        username: state.user?.username || "guest-01"
+        username: state.user?.username || "guest-01",
+        mode: mode
       })
     });
   } catch (err) {
-    setNotice("Sync notice: " + err.message);
+    console.warn("Background bulk assign error:", err);
   }
 }
