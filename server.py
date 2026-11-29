@@ -3802,44 +3802,90 @@ class DestockHandler(SimpleHTTPRequestHandler):
                 json_response(self, {"ok": False, "error": "No transactions found to analyze", "suggestions": []})
                 return
 
-            items_payload = []
-            for r in rows:
-                is_dep = float(r.get("deposit") or 0) > 0
-                amt = float(r.get("deposit") or 0) if is_dep else float(r.get("withdrawal") or 0)
-                items_payload.append({
-                    "id": str(r.get("id")),
-                    "type": "deposit" if is_dep else "withdrawal",
-                    "amount": amt,
-                    "narration": str(r.get("narration") or "").strip()[:100]
-                })
+            def fast_classify_narration(narration, deposit, withdrawal):
+                n = str(narration or "").strip()
+                is_dep = float(deposit or 0) > 0
+                n_lower = n.lower()
 
-            prompt_content = (
-                "You are an expert Indian chartered accountant and TallyPrime master.\n"
-                "Analyze each bank transaction narration sequentially and suggest a clean ledger name and group.\n"
-                "Groups strictly choose from: 'Sundry Debtors', 'Sundry Creditors', 'Indirect Expenses', 'Indirect Incomes', 'Bank Accounts', 'Cash-in-Hand'.\n"
-                "Return JSON format: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
-            )
+                if any(k in n_lower for k in ["chg:", "charges", "sms alert", "service fee", "folio charges", "annual fee", "card fee"]):
+                    return "Bank Charges", "Indirect Expenses"
+                if any(k in n_lower for k in ["int.pd", "interest received", "fd interest", "int:"]):
+                    return "Bank Interest Income", "Indirect Incomes"
+                if any(k in n_lower for k in ["atm cash", "cash wdl", "cash dispenser", "cash dep", "self wdl", "atm wdl"]):
+                    return "Cash-in-Hand", "Cash-in-Hand"
+                if any(k in n_lower for k in ["electricity", "tsspdcl", "bescom", "tneb", "power bill"]):
+                    return "Electricity Expenses", "Indirect Expenses"
+                if any(k in n_lower for k in ["swiggy", "zomato", "restaurant", "dining", "food", "cafe", "baker"]):
+                    return "Food & Refreshment Expenses", "Indirect Expenses"
+                if any(k in n_lower for k in ["airtel", "jio", "vodafone", "vi ", "broadband", "bsnl"]):
+                    return "Telephone & Internet Expenses", "Indirect Expenses"
+                if any(k in n_lower for k in ["petrol", "fuel", "diesel", "hpcl", "bpcl", "iocl", "filling station"]):
+                    return "Fuel & Conveyance Expenses", "Indirect Expenses"
+                if any(k in n_lower for k in ["rent ", "rent/"]):
+                    return "Rent Expenses", "Indirect Expenses"
+                if any(k in n_lower for k in ["audit fee", "consultancy", "professional fee", "legal fee"]):
+                    return "Professional & Legal Expenses", "Indirect Expenses"
+                if any(k in n_lower for k in ["car ", "car/", "car washing", "motorbath"]):
+                    return "Vehicle Maintenance Expenses", "Indirect Expenses"
 
-            # Try models: qwen/qwen3.8-27b (fastest & high accuracy) and openai/gpt-oss-120b
-            models_to_try = ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]
-            all_suggestions = []
+                upi_match = re.search(r'([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak)', n, re.I)
+                if upi_match:
+                    raw_handle = upi_match.group(1)
+                    cleaned = re.sub(r'\d+', ' ', raw_handle).strip()
+                    cleaned = re.sub(r'[_\.\-]+', ' ', cleaned).strip()
+                    if len(cleaned) >= 2:
+                        return cleaned.title()[:30], ("Sundry Debtors" if is_dep else "Sundry Creditors")
 
-            for model_name in models_to_try:
-                if all_suggestions:
-                    break
-                groq_payload = {
-                    "model": model_name,
-                    "messages": [
-                        {"role": "system", "content": prompt_content},
-                        {"role": "user", "content": json.dumps(items_payload)}
-                    ],
-                    "response_format": {"type": "json_object"},
-                    "temperature": 0.1
+                parts = [p.strip() for p in re.split(r'[\/\|\:]+', n) if p.strip()]
+                stopwords = {
+                    "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
+                    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "hyderabad", "delhi",
+                    "mumbai", "bangalore", "ltd", "pvt", "ors", "pay", "andhra", "cash", "transfer"
                 }
+                for p in parts:
+                    p_clean = re.sub(r'[\d\.\@\-\_]+', ' ', p).strip()
+                    if len(p_clean) >= 3 and p_clean.lower() not in stopwords and not p.isdigit():
+                        return p_clean.title()[:30], ("Sundry Debtors" if is_dep else "Sundry Creditors")
 
-                # Retry up to 3 times with backoff on 429 rate limit
-                for attempt in range(3):
+                cleaned = re.sub(r'[\d\/\@\:\#\-\_]+', ' ', n).strip()
+                words = [w for w in cleaned.split() if len(w) >= 3 and w.lower() not in stopwords]
+                name = " ".join(words[:3]).title() if words else (n[:25] or "Party Account")
+                return name[:30].strip(), ("Sundry Debtors" if is_dep else "Sundry Creditors")
+
+            # 1. Guaranteed pre-classification for every row
+            suggestions_map = {}
+            for r in rows:
+                tid = str(r.get("id"))
+                l_name, g_name = fast_classify_narration(r.get("narration"), r.get("deposit"), r.get("withdrawal"))
+                suggestions_map[tid] = {"id": tid, "ledger": l_name, "group": g_name}
+
+            # 2. Enhance with Groq AI if key is present
+            if custom_key:
+                items_payload = []
+                for r in rows[:15]:
+                    is_dep = float(r.get("deposit") or 0) > 0
+                    items_payload.append({
+                        "id": str(r.get("id")),
+                        "type": "deposit" if is_dep else "withdrawal",
+                        "narration": str(r.get("narration") or "").strip()[:80]
+                    })
+
+                prompt_content = (
+                    "You are an Indian accounting expert. For each transaction suggest clean ledger name and group (Sundry Debtors, Sundry Creditors, Indirect Expenses, Indirect Incomes, Bank Accounts, Cash-in-Hand).\n"
+                    "Return JSON format: {\"results\": [{\"id\": \"...\", \"ledger\": \"...\", \"group\": \"...\"}]}"
+                )
+
+                for model_name in ["qwen/qwen3.8-27b", "openai/gpt-oss-120b"]:
                     try:
+                        groq_payload = {
+                            "model": model_name,
+                            "messages": [
+                                {"role": "system", "content": prompt_content},
+                                {"role": "user", "content": json.dumps(items_payload)}
+                            ],
+                            "response_format": {"type": "json_object"},
+                            "temperature": 0.1
+                        }
                         req = Request(
                             "https://api.groq.com/openai/v1/chat/completions",
                             data=json.dumps(groq_payload).encode("utf-8"),
@@ -3849,50 +3895,33 @@ class DestockHandler(SimpleHTTPRequestHandler):
                                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
                             }
                         )
-                        with urlopen(req, timeout=25) as resp:
+                        with urlopen(req, timeout=15) as resp:
                             groq_res = json.loads(resp.read().decode("utf-8"))
-                            text_content = groq_res["choices"][0]["message"]["content"]
-                            parsed = json.loads(text_content)
+                            parsed = json.loads(groq_res["choices"][0]["message"]["content"])
                             results = parsed.get("results") or parsed.get("suggestions") or []
-                            if results:
-                                all_suggestions = results
-                                break
-                    except HTTPError as e:
-                        if e.code == 429 and attempt < 2:
-                            retry_sec = float(e.headers.get("retry-after") or 2.5)
-                            time.sleep(retry_sec + 0.5)
-                            continue
-                        else:
+                            for item in results:
+                                tid = str(item.get("id") or "")
+                                if tid in suggestions_map and item.get("ledger"):
+                                    suggestions_map[tid]["ledger"] = item.get("ledger").strip()
+                                    if item.get("group"):
+                                        suggestions_map[tid]["group"] = item.get("group").strip()
                             break
                     except Exception:
-                        break
+                        continue
 
-            # Fallback heuristic if Groq key was completely exhausted
-            if not all_suggestions and rows:
-                for r in rows:
-                    is_dep = float(r.get("deposit") or 0) > 0
-                    narr = str(r.get("narration") or "").strip()
-                    cleaned = re.sub(r'^(UPI|NEFT|RTGS|IMPS|BIL|INFT|BAK|VPS|MMT|ATM|CHG|INT)[\/\s\:\-]+', '', narr, flags=re.I)
-                    cleaned = re.sub(r'[\/\@\:\#\d].*$', '', cleaned).strip()
-                    name = cleaned if len(cleaned) > 2 else (narr[:20] or "Party Account")
-                    all_suggestions.append({
-                        "id": str(r.get("id")),
-                        "ledger": name.title(),
-                        "group": "Sundry Debtors" if is_dep else "Sundry Creditors"
-                    })
+            all_suggestions = list(suggestions_map.values())
 
             # Save suggestions into database
-            if all_suggestions:
-                with db() as conn:
-                    for s in all_suggestions:
-                        tid = s.get("id")
-                        s_ledger = (s.get("ledger") or "").strip()
-                        s_group = (s.get("group") or "Sundry Creditors").strip()
-                        if tid and s_ledger:
-                            conn.execute(
-                                "UPDATE bank_transactions SET ai_suggested_ledger=?, ai_suggested_group=?, updated_at=? WHERE id=?",
-                                (s_ledger, s_group, now_iso(), tid)
-                            )
+            with db() as conn:
+                for s in all_suggestions:
+                    tid = s.get("id")
+                    s_ledger = (s.get("ledger") or "").strip()
+                    s_group = (s.get("group") or "Sundry Creditors").strip()
+                    if tid and s_ledger:
+                        conn.execute(
+                            "UPDATE bank_transactions SET ai_suggested_ledger=?, ai_suggested_group=?, updated_at=? WHERE id=?",
+                            (s_ledger, s_group, now_iso(), tid)
+                        )
 
             json_response(self, {"ok": True, "suggestions": all_suggestions})
             return
