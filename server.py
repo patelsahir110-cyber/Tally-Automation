@@ -13134,9 +13134,7 @@ def call_gemini_json(
 
     model_candidates = [
         "gemini-2.5-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-3.5-flash-lite",
-        "gemini-3.5-flash"
+        "gemini-3.5-flash-lite"
     ]
     last_err = None
 
@@ -13158,64 +13156,71 @@ def call_gemini_json(
         }
 
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-        req = Request(
-            url,
-            data=json.dumps(payload).encode("utf-8"),
-            headers={
-                "x-goog-api-key": api_key,
-                "Content-Type": "application/json",
-                "User-Agent": "TallyAutomation/2.0"
-            },
-            method="POST"
-        )
-        try:
-            with urlopen(req, timeout=timeout) as resp:
-                body = json.loads(resp.read().decode("utf-8"))
-                candidates = body.get("candidates") or []
-                if not candidates:
-                    raise RuntimeError(f"Empty candidates from {model_name}")
-                parts = candidates[0].get("content", {}).get("parts") or []
-                answer_chunks = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
-                raw_out = "".join(answer_chunks).strip()
-                if not raw_out and parts:
-                    raw_out = "".join(p.get("text", "") for p in parts if p.get("text")).strip()
-                parsed = _parse_gemini_json_text(raw_out)
-                return parsed, model_name
-        except HTTPError as http_err:
-            err_body = ""
+        for attempt in range(3):
+            req = Request(
+                url,
+                data=json.dumps(payload).encode("utf-8"),
+                headers={
+                    "x-goog-api-key": api_key,
+                    "Content-Type": "application/json",
+                    "User-Agent": "TallyAutomation/2.0"
+                },
+                method="POST"
+            )
             try:
-                err_body = http_err.read().decode("utf-8", errors="ignore")
-            except Exception:
-                pass
-            last_err = RuntimeError(f"Gemini HTTP {http_err.code} ({model_name}): {err_body[:300]}")
-            # Retry once without thinkingConfig if 400 complains about thinkingConfig / routing
-            if http_err.code == 400 and "thinking" in err_body.lower():
+                with urlopen(req, timeout=timeout) as resp:
+                    body = json.loads(resp.read().decode("utf-8"))
+                    candidates = body.get("candidates") or []
+                    if not candidates:
+                        raise RuntimeError(f"Empty candidates from {model_name}")
+                    parts = candidates[0].get("content", {}).get("parts") or []
+                    answer_chunks = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+                    raw_out = "".join(answer_chunks).strip()
+                    if not raw_out and parts:
+                        raw_out = "".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                    parsed = _parse_gemini_json_text(raw_out)
+                    return parsed, model_name
+            except HTTPError as http_err:
+                err_body = ""
                 try:
-                    payload["generationConfig"] = {"responseMimeType": "application/json"}
-                    req2 = Request(
-                        url,
-                        data=json.dumps(payload).encode("utf-8"),
-                        headers={
-                            "x-goog-api-key": api_key,
-                            "Content-Type": "application/json",
-                            "User-Agent": "TallyAutomation/2.0"
-                        },
-                        method="POST"
-                    )
-                    with urlopen(req2, timeout=timeout) as resp2:
-                        body2 = json.loads(resp2.read().decode("utf-8"))
-                        parts2 = (body2.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
-                        raw_out2 = "".join(p.get("text", "") for p in parts2 if not p.get("thought") and p.get("text")).strip()
-                        return _parse_gemini_json_text(raw_out2), model_name
-                except Exception as retry_err:
-                    last_err = retry_err
-            # Do not fall back if API key itself is invalid (400 API_KEY_INVALID / 401)
-            if "API_KEY_INVALID" in err_body or http_err.code == 401:
-                raise last_err
-            continue
-        except Exception as exc:
-            last_err = exc
-            continue
+                    err_body = http_err.read().decode("utf-8", errors="ignore")
+                except Exception:
+                    pass
+                last_err = RuntimeError(f"Gemini HTTP {http_err.code} ({model_name}): {err_body[:300]}")
+                if "API_KEY_INVALID" in err_body or http_err.code == 401:
+                    raise last_err
+                # Retry transient rate-limit / high-demand spikes on the same model
+                if http_err.code in (429, 500, 502, 503, 504) and attempt < 2:
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                # Retry once without thinkingConfig if 400 complains about thinkingConfig / routing
+                if http_err.code == 400 and "thinking" in err_body.lower():
+                    try:
+                        payload["generationConfig"] = {"responseMimeType": "application/json"}
+                        req2 = Request(
+                            url,
+                            data=json.dumps(payload).encode("utf-8"),
+                            headers={
+                                "x-goog-api-key": api_key,
+                                "Content-Type": "application/json",
+                                "User-Agent": "TallyAutomation/2.0"
+                            },
+                            method="POST"
+                        )
+                        with urlopen(req2, timeout=timeout) as resp2:
+                            body2 = json.loads(resp2.read().decode("utf-8"))
+                            parts2 = (body2.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+                            raw_out2 = "".join(p.get("text", "") for p in parts2 if not p.get("thought") and p.get("text")).strip()
+                            return _parse_gemini_json_text(raw_out2), model_name
+                    except Exception as retry_err:
+                        last_err = retry_err
+                break
+            except Exception as exc:
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(1.2)
+                    continue
+                break
 
     raise last_err or RuntimeError("Gemini API request failed.")
 
@@ -15718,7 +15723,10 @@ class DestockHandler(SimpleHTTPRequestHandler):
                 }, 502)
                 return
 
-            ai_results = parsed.get("results") or parsed.get("suggestions") or []
+            if isinstance(parsed, list):
+                ai_results = parsed
+            else:
+                ai_results = parsed.get("results") or parsed.get("suggestions") or []
             ai_by_id = {str(item.get("id") or item.get("row_id") or ""): item for item in ai_results}
 
             session_pool: dict[str, str] = {}
@@ -15888,7 +15896,8 @@ class DestockHandler(SimpleHTTPRequestHandler):
                     try:
                         parsed_cmp, m_used = call_gemini_json(api_key, compare_system, compare_payload, thinking_budget=2048, timeout=110)
                         model_used = m_used
-                        for c_item in (parsed_cmp.get("comparisons") or []):
+                        cmp_list = parsed_cmp if isinstance(parsed_cmp, list) else (parsed_cmp.get("comparisons") or parsed_cmp.get("results") or [])
+                        for c_item in cmp_list:
                             ext_n = str(c_item.get("extracted_name") or "").strip()
                             if not ext_n:
                                 continue
