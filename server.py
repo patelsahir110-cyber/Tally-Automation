@@ -15684,29 +15684,25 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
             system_prompt = (
                 "You are an expert Senior Indian Chartered Accountant analyzing Indian bank statement narrations for TallyPrime.\n"
-                "Analyze each transaction carefully by thinking step-by-step about the payment rail (UPI, NEFT, IMPS, RTGS, ATM, Cash, Cheque, ACH/NACH, Charges, Interest, Tax).\n\n"
-                "Rules for extracted_name and group:\n"
-                "1. Clear accounting movements:\n"
-                "   - ATM / Cash withdrawal / Cash deposit -> extracted_name: \"Cash\", group: \"Cash-in-Hand\"\n"
-                "   - Transfer to/from own company account -> extracted_name: \"Bank Accounts\", group: \"Bank Accounts\"\n"
-                "   - Bank charges / SMS alerts / AMC / Bounce fee -> extracted_name: \"Bank Charges\", group: \"Indirect Expenses\"\n"
-                "   - Interest credited -> extracted_name: \"Bank Interest Income\", group: \"Indirect Incomes\"\n"
-                "   - GST / TDS / Income Tax / CBDT -> extracted_name: \"Duties & Taxes\" (or \"Income Tax Refund\" for credit refund), group: \"Duties & Taxes\"\n"
-                "   - Fuel/Petrol/HPCL/BPCL/IOCL -> \"Fuel & Conveyance Expenses\" (Indirect Expenses)\n"
-                "   - Telecom/Jio/Airtel/Vodafone -> \"Telephone & Internet Expenses\" (Indirect Expenses)\n"
-                "   - Electricity bill -> \"Electricity Expenses\" (Indirect Expenses)\n"
-                "   - Loan EMI / Bajaj Finance / Indiabulls / Home Credit -> \"Loan Repayment\" (Loans & Advances (Asset))\n"
-                "2. Party / Customer / Vendor payments (UPI, NEFT, IMPS, RTGS, Clearing):\n"
-                "   - Extract the clean human or business party name in Title Case (e.g., \"Vikranth Patel\", \"Ganesh Enterprises\", \"Sureshlaya\", \"Evercars India\").\n"
-                "   - Remove bank codes (HDFC, SBI, ICICI, ANDB, UTIB, KKBK, YESB, OF I, BAK), UPI handles (@okaxis, @oksbi), reference numbers, phone digits, and city names (Hyderabad, Guntur, Mumbai, Delhi, Midland).\n"
-                "   - For CREDIT (Deposit/Receipt) party -> group: \"Sundry Debtors\".\n"
-                "   - For DEBIT (Withdrawal/Payment) party -> group: \"Sundry Creditors\".\n"
-                "   - Keep naming 100% consistent across all rows in the batch and reuse matching canonical names from known_names when it is the same party.\n"
-                "3. STRICT ASSESS RULE:\n"
-                "   - If the narration only contains numbers, timestamps, reference IDs, bank codes, or city names (or just 'UPI' / 'VPS' / 'ACH' without any identifiable party or clear expense/purpose), DO NOT guess or invent a name!\n"
-                "   - In that case, strictly return extracted_name: \"Assess\" and confidence: \"Low\".\n\n"
-                "Return strictly valid JSON in this exact schema:\n"
-                "{\"results\": [{\"id\": \"<row id>\", \"extracted_name\": \"<Clean Party Name, Accounting Head, or Assess>\", \"group\": \"<Tally Group>\", \"confidence\": \"High|Medium|Low\", \"reason\": \"<brief 1-line reason>\"}]}"
+                "Think deeply step-by-step on every single narration before deciding.\n\n"
+                "STRICT PRIORITY ORDER FOR EXTRACTED NAME:\n"
+                "1. PRIORITY 1 — PARTY / MERCHANT / VENDOR NAME FIRST:\n"
+                "   - Look for any person, business, merchant, or vendor name (in UPI @handle, UPI/.../name/..., NEFT, IMPS, RTGS, Cheque Clearing).\n"
+                "   - IMPORTANT UPI MEMO TRAP: In narrations like 'UPI/910718116476/Gst/narender66667@p/Andhra' or 'UPI/910613209888/Painting/ssyed1345@okicici/ICICI', the word '/Gst/' or '/Painting/' or '/Parts/' or '/Oil/' is ONLY a remark/memo — the REAL counterparty is 'Narender' or 'Syed'! ALWAYS prioritize extracting the Party Name, NEVER 'Duties & Taxes' when a party handle/name exists.\n"
+                "   - THINK DEEPLY TO RECONSTRUCT THE PROPER FULL NAME from raw bank text: split mashed handles cleanly into proper Title Case words (e.g., 'hussainmushtaq7' -> 'Hussain Mushtaq', 'vikranthpatel' -> 'Vikranth Patel', 'patiramesh9' -> 'Pati Ramesh', 'kalurianil' -> 'Kaluri Anil', 'evercarsindiapv' -> 'Evercars India', 'ssyed1345' -> 'Syed', 'narender66667' -> 'Narender', 'gloriousvenkat' -> 'Glorious Venkat').\n"
+                "   - Strip bank names/codes (HDFC, SBI, ICICI, ANDB, UTIB, KKBK, YESB, OF I, BAK, Andhra Bank), reference numbers, phone digits, and city names (Hyderabad, Guntur, Mumbai, Delhi, Midland).\n"
+                "   - Group for party: CREDIT (Deposit) -> 'Sundry Debtors'; DEBIT (Withdrawal) -> 'Sundry Creditors'.\n"
+                "   - Reuse exact canonical naming from known_names when it is the same party.\n"
+                "2. PRIORITY 2 — CASH / CONTRA OR EXACT EXPENSE IN NARRATION (only if NO party name exists):\n"
+                "   - ATM / Cash WDL / Cash Dep -> extracted_name: 'Cash', group: 'Cash-in-Hand'.\n"
+                "   - Own company internal transfer -> extracted_name: 'Bank Accounts', group: 'Bank Accounts'.\n"
+                "   - Explicit Bank charges / AMC / SMS fee (no party handle) -> extracted_name: 'Bank Charges', group: 'Indirect Expenses'.\n"
+                "   - Explicit Bank interest (no party handle) -> extracted_name: 'Bank Interest Income', group: 'Indirect Incomes'.\n"
+                "   - If the narration explicitly states an expense (like 'Rent Expenses', 'Electricity', 'Salary', 'HPCL'), extract ONLY the exact expense/merchant name present in the narration (e.g. 'Rent Expenses', 'Electricity Bill', 'HPCL') — DO NOT artificially invent broad categories like 'Duties & Taxes', 'Fuel & Conveyance Expenses', or 'Food & Refreshment Expenses' unless actually written.\n"
+                "3. PRIORITY 3 — STRICT 'Assess' RULE:\n"
+                "   - If neither a clear party name nor a clear cash/expense/interest movement can be identified (e.g. only reference numbers, city names, 'CASHLESS IN', 'DF I/', 'ACHCr HDFC0089...'), DO NOT guess! Return extracted_name: 'Assess', confidence: 'Low'.\n\n"
+                "Return strictly valid JSON:\n"
+                "{\"results\": [{\"id\": \"<row id>\", \"extracted_name\": \"<Clean Proper Name, Exact Expense/Cash, or Assess>\", \"group\": \"<Tally Group>\", \"confidence\": \"High|Medium|Low\", \"reason\": \"<brief reason>\"}]}"
             )
 
             user_payload = json.dumps({
@@ -16509,6 +16505,37 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
 
+            return
+
+        if self.path.startswith("/api/bank-statement/restore-snapshot"):
+            data = read_json(self)
+            items = data.get("transactions") or []
+            now = now_iso()
+            restored = 0
+            with db() as conn:
+                for it in items:
+                    tid = str(it.get("id") or "")
+                    if not tid:
+                        continue
+                    conn.execute(
+                        """UPDATE bank_transactions
+                           SET assigned_ledger=?, is_locked=?, ai_suggested_ledger=?, ai_suggested_group=?,
+                               ai_is_existing=?, ai_compare_status=?, ai_matched_tally_ledger=?, updated_at=?
+                           WHERE id=?""",
+                        (
+                            str(it.get("assigned_ledger") or ""),
+                            1 if it.get("is_locked") else 0,
+                            str(it.get("ai_suggested_ledger") or ""),
+                            str(it.get("ai_suggested_group") or ""),
+                            1 if it.get("ai_is_existing") else 0,
+                            str(it.get("ai_compare_status") or ""),
+                            str(it.get("ai_matched_tally_ledger") or ""),
+                            now,
+                            tid,
+                        ),
+                    )
+                    restored += 1
+            json_response(self, {"ok": True, "restoredCount": restored})
             return
 
 
