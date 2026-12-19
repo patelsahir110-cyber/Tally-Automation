@@ -741,6 +741,22 @@ class TallyConnectorGUI:
                     "response": v_text[:300] if v_text else ""
                 })
 
+                # Report live sequential progress every 5 vouchers (non-blocking feel)
+                if (idx + 1) % 5 == 0 or (idx + 1) == total:
+                    try:
+                        self.post_web("/api/connector/task-progress", {
+                            "username": self.cfg_username,
+                            "taskId": t_id,
+                            "processed": idx + 1,
+                            "imported": imported,
+                            "failed": failed,
+                            "total": total,
+                            "currentParty": f"Voucher #{idx + 1}"
+                        })
+                    except Exception:
+                        pass
+                    self.update_ui_state()
+
                 # 60ms micro-delay prevents Tally UI lag / freeze
                 time.sleep(0.06)
 
