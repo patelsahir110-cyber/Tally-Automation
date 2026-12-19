@@ -8318,7 +8318,13 @@ function clearBankImportSearch() {
 
 function pushBankImportHistory() {
 
-  const snapshot = JSON.stringify(state.bankImportTransactions);
+  const snapshot = JSON.stringify(state.bankImportTransactions || []);
+
+  if (!Array.isArray(state.bankImportHistoryStack)) {
+
+    state.bankImportHistoryStack = [];
+
+  }
 
   state.bankImportHistoryStack.push(snapshot);
 
@@ -8332,23 +8338,49 @@ function pushBankImportHistory() {
 
 
 
-function undoBankImportAction() {
+async function undoBankImportAction() {
 
-  if (!state.bankImportHistoryStack || state.bankImportHistoryStack.length === 0) return;
+  if (!state.bankImportHistoryStack || state.bankImportHistoryStack.length === 0) {
+
+    setNotice("Nothing to undo yet.");
+
+    render();
+
+    return;
+
+  }
 
   const prevJson = state.bankImportHistoryStack.pop();
 
   try {
 
-    state.bankImportTransactions = JSON.parse(prevJson);
+    const restored = JSON.parse(prevJson);
+
+    state.bankImportTransactions = restored;
+
+    persistLastTask();
 
     renderBankImportTableContainer();
 
-    setNotice("Reverted last assignment (Undo).");
+    render();
+
+    setNotice(`↩️ Reverted last action (Undo). ${state.bankImportHistoryStack.length} step(s) left.`);
+
+    await api("/api/bank-statement/restore-snapshot", {
+
+      method: "POST",
+
+      headers: { "Content-Type": "application/json" },
+
+      body: JSON.stringify({ transactions: restored })
+
+    });
 
   } catch (e) {
 
     console.error("Undo failed:", e);
+
+    setNotice("Undo error: " + e.message);
 
   }
 
@@ -10748,13 +10780,17 @@ function bankImportScreen() {
 
           <button 
 
-            class="px-3.5 py-1.5 rounded-xl border border-outline-variant/40 text-xs font-bold hover:bg-surface-container text-on-surface flex items-center gap-1.5"
+            type="button"
 
-            onclick="undoBankImportAction()">
+            class="px-3.5 py-1.5 rounded-xl border border-outline-variant/40 text-xs font-bold hover:bg-surface-container text-on-surface flex items-center gap-1.5 cursor-pointer ${(state.bankImportHistoryStack && state.bankImportHistoryStack.length > 0) ? 'border-primary/40 bg-primary/5' : 'opacity-70'}"
+
+            onclick="undoBankImportAction()"
+
+            title="Revert the last ledger assignment or AI change (Ctrl+Z)">
 
             <span class="material-symbols-outlined text-[16px]">undo</span>
 
-            <span>Undo (Ctrl+Z)</span>
+            <span>Undo (Ctrl+Z)${(state.bankImportHistoryStack && state.bankImportHistoryStack.length > 0) ? ` (${state.bankImportHistoryStack.length})` : ''}</span>
 
           </button>
 
@@ -10772,11 +10808,11 @@ function bankImportScreen() {
 
             ${(state.aiExtracting || state.aiComparing) ? 'disabled' : ''}
 
-            title="Extract party & ledger names using Gemini 2.5 Flash thinking in batches of 100">
+            title="Extract party & ledger names from narrations in batches of 100">
 
             <span class="material-symbols-outlined text-[17px] ${state.aiExtracting ? 'animate-spin' : ''}">psychology</span>
 
-            <span>${state.aiExtracting ? `Thinking Batch ${state.aiBatchProgress.batch}/${state.aiBatchProgress.totalBatches}...` : (hasExtracted ? '✨ Re-Run A.I Extract' : '✨ Enable A.I')}</span>
+            <span>${state.aiExtracting ? `Batch ${state.aiBatchProgress.batch}/${state.aiBatchProgress.totalBatches}...` : (hasExtracted ? '✨ Re-Run A.I Extract' : '✨ Enable A.I')}</span>
 
           </button>
 
@@ -10792,27 +10828,11 @@ function bankImportScreen() {
 
             ${(state.aiExtracting || state.aiComparing) ? 'disabled' : ''}
 
-            title="Compare ALL extracted names with existing TallyPrime ledgers using Gemini 2.5 Flash thinking">
+            title="Compare all extracted names against TallyPrime ledgers">
 
             <span class="material-symbols-outlined text-[17px] ${state.aiComparing ? 'animate-spin' : ''}">compare_arrows</span>
 
-            <span>${state.aiComparing ? 'Thinking & Comparing...' : '🧠 Compare with TallyPrime'}</span>
-
-          </button>
-
-          <button
-
-            type="button"
-
-            class="px-3 py-1.5 rounded-xl border border-outline-variant/40 bg-surface-container hover:bg-surface-container-high text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
-
-            onclick="configureGeminiApiKey()"
-
-            title="Configure or update your Gemini API Key (gemini-2.5-flash)">
-
-            <span class="material-symbols-outlined text-[15px] text-amber-500">key</span>
-
-            <span>Gemini Key</span>
+            <span>${state.aiComparing ? 'Comparing...' : '🧠 Compare with TallyPrime'}</span>
 
           </button>
 
@@ -10948,54 +10968,43 @@ function bankImportScreen() {
 
 
 
-      <!-- Gemini 2.5 Flash Batch Progress & Comparison Banner -->
+      <!-- Clean Batch Progress & 4-Counter Indicator Bar -->
       ${(state.showAiColumns || state.aiExtracting || state.aiComparing) ? `
-        <div class="p-4 bg-surface border border-outline-variant/40 rounded-2xl flex flex-col gap-3 shadow-sm animate-fadeIn">
-          <div class="flex flex-wrap items-center justify-between gap-4">
-            <div class="flex items-center gap-3">
-              <div class="w-10 h-10 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-300 flex items-center justify-center font-bold">
-                <span class="material-symbols-outlined text-[22px] ${(state.aiExtracting || state.aiComparing) ? 'animate-spin' : ''}">psychology</span>
-              </div>
-              <div>
-                <div class="text-xs font-black text-on-surface flex items-center gap-2 flex-wrap">
-                  <span>Gemini 2.5 Flash Intelligence</span>
-                  <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-300">Thinking Mode • 100/Batch</span>
-                  ${state.aiBatchProgress?.modelUsed ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-surface-container text-outline">${escapeHtml(state.aiBatchProgress.modelUsed)}</span>` : ''}
-                </div>
-                ${state.aiExtracting ? `
-                  <div class="text-[11px] font-bold text-primary mt-1">
-                    Completed ${state.aiBatchProgress.completedBatches} of ${state.aiBatchProgress.totalBatches} batches — Currently thinking on Batch ${state.aiBatchProgress.batch} of ${state.aiBatchProgress.totalBatches} (${state.aiBatchProgress.currentRows} / ${state.aiBatchProgress.totalRows} rows)...
-                  </div>
-                ` : state.aiComparing ? `
-                  <div class="text-[11px] font-bold text-primary mt-1">
-                    Thinking &amp; comparing ALL ${allBankTxns.length} rows against live TallyPrime ledgers (case-insensitive &amp; duplicate check)...
-                  </div>
-                ` : `
-                  <div class="text-[11px] text-outline font-medium mt-0.5">
-                    Step 1 extracts party names (or marks unclear rows as <strong>Assess</strong>). Step 2 clicks <strong>Compare with TallyPrime</strong> to populate the <strong>Indicator</strong> column.
-                  </div>
-                `}
-              </div>
+        <div class="p-3.5 bg-surface border border-outline-variant/40 rounded-2xl flex flex-col gap-2.5 shadow-sm animate-fadeIn">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 flex-wrap">
+              ${state.aiExtracting ? `
+                <span class="inline-flex items-center gap-1.5 text-xs font-black text-primary">
+                  <span class="material-symbols-outlined text-[18px] animate-spin">sync</span>
+                  <span>Batch ${state.aiBatchProgress.completedBatches} of ${state.aiBatchProgress.totalBatches} completed — Processing Batch ${state.aiBatchProgress.batch}/${state.aiBatchProgress.totalBatches} (${state.aiBatchProgress.currentRows}/${state.aiBatchProgress.totalRows} rows)...</span>
+                </span>
+              ` : state.aiComparing ? `
+                <span class="inline-flex items-center gap-1.5 text-xs font-black text-primary">
+                  <span class="material-symbols-outlined text-[18px] animate-spin">sync</span>
+                  <span>Comparing all ${allBankTxns.length} records with TallyPrime ledgers...</span>
+                </span>
+              ` : `
+                <span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-surface-container text-on-surface border border-outline-variant/30">
+                  Extracted: ${aiExtractedCount}
+                </span>
+                <span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25">
+                  Assess: ${aiAssessCount}
+                </span>
+                <span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-primary/15 text-primary border border-primary/30">
+                  Need to Create: ${aiCreateCount}
+                </span>
+                <span class="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                  Existing in TallyPrime: ${aiExistingCount}
+                </span>
+              `}
             </div>
             <div class="flex items-center gap-2 flex-wrap">
-              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-surface-container text-on-surface border border-outline-variant/30">
-                Extracted: ${aiExtractedCount}
-              </span>
-              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25">
-                Assess: ${aiAssessCount}
-              </span>
-              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
-                Exists in TallyPrime: ${aiExistingCount}
-              </span>
-              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/15 text-primary border border-primary/30">
-                Need to Create: ${aiCreateCount}
-              </span>
               ${aiExistingCount > 0 && !state.aiExtracting && !state.aiComparing ? `
                 <button
                   type="button"
-                  class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer"
+                  class="px-3.5 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer"
                   onclick="assignAllMatchedExisting()"
-                  title="Assign all rows that matched existing TallyPrime ledgers">
+                  title="Assign all rows that exist in TallyPrime">
                   <span class="material-symbols-outlined text-[14px]">done_all</span>
                   <span>Assign All Existing (${aiExistingCount})</span>
                 </button>
@@ -11010,7 +11019,7 @@ function bankImportScreen() {
             </div>
           </div>
           ${state.aiExtracting && state.aiBatchProgress.totalBatches > 0 ? `
-            <div class="space-y-2 pt-2 border-t border-outline-variant/20">
+            <div class="space-y-2 pt-1.5 border-t border-outline-variant/20">
               <div class="w-full h-2 rounded-full bg-surface-container-high overflow-hidden">
                 <div class="h-full bg-gradient-to-r from-violet-600 to-primary transition-all duration-300" style="width: ${Math.round((state.aiBatchProgress.currentRows / (state.aiBatchProgress.totalRows || 1)) * 100)}%"></div>
               </div>
@@ -18394,6 +18403,8 @@ async function applyQuickReplaceLedgerToFiltered(ledgerArg) {
 
   const pattern = (state.bankImportSearch || "").trim();
 
+  pushBankImportHistory();
+
 
 
   // Optimistically assign in memory, lock them, and mark as Ready
@@ -18566,6 +18577,7 @@ async function runGeminiBatchExtraction() {
   const batchSize = 100;
   const totalBatches = Math.ceil(allTxns.length / batchSize);
 
+  pushBankImportHistory();
   state.showAiColumns = true;
   state.aiExtracting = true;
   state.aiBatchProgress = {
@@ -18687,6 +18699,7 @@ async function compareWithTallyPrimeWorkflow() {
     return;
   }
 
+  pushBankImportHistory();
   state.showAiColumns = true;
   state.aiComparing = true;
   setNotice(`🧠 Gemini 2.5 Flash is comparing ALL ${allTxns.length} extracted names against live TallyPrime ledgers...`);
@@ -18760,6 +18773,7 @@ async function assignMatchedTallyLedger(id) {
   if (!ledgerName || ledgerName.toLowerCase() === "assess") return;
 
   const groupName = txn.ai_suggested_group || (Number(txn.deposit || 0) > 0 ? "Sundry Debtors" : "Sundry Creditors");
+  pushBankImportHistory();
   txn.assigned_ledger = ledgerName;
   txn.is_locked = 1;
   persistLastTask();
@@ -18797,6 +18811,7 @@ async function assignAllMatchedExisting() {
     return;
   }
 
+  pushBankImportHistory();
   const assignments = [];
   for (const t of targets) {
     const ledgerName = (t.ai_matched_tally_ledger || t.ai_suggested_ledger).trim();
@@ -18840,6 +18855,7 @@ async function createAndAssignFromIndicator(id) {
   const rawName = txn.ai_suggested_ledger.trim();
   if (!rawName || rawName.toLowerCase() === "assess") return;
 
+  pushBankImportHistory();
   const isDep = Number(txn.deposit || 0) > 0;
   // Strictly follow Debit/Credit default unless a specific non-party accounting head was identified
   const rawGroup = (txn.ai_suggested_group || "").trim();
