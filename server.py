@@ -289,6 +289,14 @@ def get_connector(username: str = "guest-01") -> dict[str, Any]:
 
 
 
+        "dispatchBusyUntil": 0.0,
+
+
+
+        "progress": {},
+
+
+
         "tasks": [],
 
 
@@ -301,11 +309,19 @@ def get_connector(username: str = "guest-01") -> dict[str, Any]:
 
 
 
-    # Consider offline if no heartbeat within 45 seconds (prevents false offline during multi-voucher Tally writes)
+    # Keep online during active multi-voucher dispatch lease or within 60s heartbeat window
 
 
 
-    if now - state["lastPing"] > 45.0:
+    if now < float(state.get("dispatchBusyUntil") or 0.0):
+
+
+
+        state["online"] = True
+
+
+
+    elif now - state["lastPing"] > 60.0:
 
 
 
@@ -13757,13 +13773,34 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
 
+        if self.path.startswith("/api/connector/task-status"):
+            return self._handle_connector_task_status()
+
         super().do_GET()
 
-
-
-
-
-
+    def _handle_connector_task_status(self) -> None:
+        """Return completion result or live progress for a connector task (supports GET & POST)."""
+        query = parse_qs(urlparse(self.path).query)
+        task_id = (query.get("id") or query.get("taskId") or [""])[0]
+        username = (query.get("username") or ["guest-01"])[0]
+        conn = get_connector(username)
+        result = conn["completed"].get(task_id)
+        if not result and task_id:
+            for u_state in CONNECTOR_STATE.values():
+                if task_id in u_state.get("completed", {}):
+                    result = u_state["completed"][task_id]
+                    break
+        if result:
+            json_response(self, {"ok": True, "completed": True, "result": result})
+            return
+        prog = conn.get("progress", {}).get(task_id)
+        if not prog and task_id:
+            for u_state in CONNECTOR_STATE.values():
+                if task_id in u_state.get("progress", {}):
+                    prog = u_state["progress"][task_id]
+                    break
+        json_response(self, {"ok": True, "completed": False, "progress": prog})
+        return
 
     def do_POST(self) -> None:
 
@@ -13883,11 +13920,15 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
             conn = get_connector(username)
 
-
+            conn["lastPing"] = time.time()
+            conn["online"] = True
 
             tasks = list(conn["tasks"])
 
-
+            for t_obj in tasks:
+                if t_obj.get("action") == "DISPATCH_VOUCHERS":
+                    v_len = len((t_obj.get("payload") or {}).get("vouchers") or [])
+                    conn["dispatchBusyUntil"] = time.time() + max(180.0, v_len * 1.5)
 
             conn["tasks"].clear()  # hand off tasks to connector worker
 
@@ -13897,6 +13938,25 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
 
+            return
+
+        if self.path.startswith("/api/connector/task-progress"):
+            data = read_json(self)
+            username = data.get("username", "guest-01")
+            task_id = data.get("taskId")
+            conn = get_connector(username)
+            conn["lastPing"] = time.time()
+            conn["online"] = True
+            if task_id:
+                conn.setdefault("progress", {})[task_id] = {
+                    "processed": int(data.get("processed") or 0),
+                    "imported": int(data.get("imported") or 0),
+                    "failed": int(data.get("failed") or 0),
+                    "total": int(data.get("total") or 0),
+                    "currentParty": str(data.get("currentParty") or ""),
+                    "updatedAt": time.time(),
+                }
+            json_response(self, {"ok": True})
             return
 
 
@@ -13933,6 +13993,7 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
             conn["lastPing"] = time.time()
             conn["online"] = True
+            conn["dispatchBusyUntil"] = 0.0
             if task_data.get("company"):
                 conn["activeCompany"] = task_data["company"]
 
@@ -14115,66 +14176,7 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
         if self.path.startswith("/api/connector/task-status"):
-
-
-
-            query = parse_qs(urlparse(self.path).query)
-
-
-
-            task_id = (query.get("id") or [""])[0]
-
-
-
-            username = (query.get("username") or ["guest-01"])[0]
-
-
-
-            conn = get_connector(username)
-
-
-
-            result = conn["completed"].get(task_id)
-
-
-
-            if not result and task_id:
-
-
-
-                for u, u_state in CONNECTOR_STATE.items():
-
-
-
-                    if task_id in u_state.get("completed", {}):
-
-
-
-                        result = u_state["completed"][task_id]
-
-
-
-                        break
-
-
-
-            if result:
-
-
-
-                json_response(self, {"ok": True, "completed": True, "result": result})
-
-
-
-            else:
-
-
-
-                json_response(self, {"ok": True, "completed": False})
-
-
-
-            return
+            return self._handle_connector_task_status()
 
 
 
@@ -16979,13 +16981,15 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
                 conn_client = get_connector(username)
+                if not conn_client.get("online"):
+                    for u_state in CONNECTOR_STATE.values():
+                        if u_state.get("online"):
+                            conn_client = u_state
+                            break
 
-
-
-                if not active_company and conn_client.get("company"):
-
-
-
+                if not active_company and conn_client.get("activeCompany"):
+                    active_company = conn_client.get("activeCompany")
+                elif not active_company and conn_client.get("company"):
                     active_company = conn_client.get("company")
 
             if not conn_client["online"]:
@@ -16996,27 +17000,17 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
             with db() as conn:
 
-                # Strictly send ONLY the requested transaction IDs and skip already sent rows
-
-
+                # Fetch all assigned & unsent rows for statement_id without hitting SQLite's 999-parameter IN limit
+                all_stmt_rows = conn.execute(
+                    "SELECT * FROM bank_transactions WHERE statement_id=? AND assigned_ledger != '' AND LOWER(TRIM(assigned_ledger)) != 'assess' AND send_status != 'sent' ORDER BY row_no ASC",
+                    (stmt_id,),
+                ).fetchall()
 
                 if txn_ids:
-
-
-
-                    placeholders = ",".join("?" for _ in txn_ids)
-
-
-
-                    rows = conn.execute(f"SELECT * FROM bank_transactions WHERE id IN ({placeholders}) AND send_status != 'sent'", txn_ids).fetchall()
-
-
-
+                    id_set = {str(x) for x in txn_ids}
+                    rows = [r for r in all_stmt_rows if str(r["id"]) in id_set]
                 else:
-
-
-
-                    rows = conn.execute("SELECT * FROM bank_transactions WHERE statement_id=? AND assigned_ledger != '' AND send_status != 'sent'", (stmt_id,)).fetchall()
+                    rows = all_stmt_rows
 
 
 
