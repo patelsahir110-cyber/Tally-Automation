@@ -301,11 +301,11 @@ def get_connector(username: str = "guest-01") -> dict[str, Any]:
 
 
 
-    # Consider offline if no heartbeat within 12 seconds
+    # Consider offline if no heartbeat within 45 seconds (prevents false offline during multi-voucher Tally writes)
 
 
 
-    if now - state["lastPing"] > 12.0:
+    if now - state["lastPing"] > 45.0:
 
 
 
@@ -13931,6 +13931,11 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
             conn = get_connector(username)
 
+            conn["lastPing"] = time.time()
+            conn["online"] = True
+            if task_data.get("company"):
+                conn["activeCompany"] = task_data["company"]
+
 
 
             if task_id:
@@ -16983,11 +16988,13 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
                     active_company = conn_client.get("company")
 
+            if not conn_client["online"]:
 
+                json_response(self, {"error": "Tally Automation Connector is offline. Please launch Tally Connector on your desktop."}, 400)
 
+                return
 
-
-
+            with db() as conn:
 
                 # Strictly send ONLY the requested transaction IDs and skip already sent rows
 
@@ -17058,22 +17065,6 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
                     conn.execute("UPDATE bank_transactions SET send_status='queued', updated_at=? WHERE id=?", (now_iso(), r["id"]))
-
-
-
-
-
-
-
-            if not conn_client["online"]:
-
-
-
-                json_response(self, {"error": "Tally Automation Connector is offline. Please launch Tally Connector on your desktop."}, 400)
-
-
-
-                return
 
 
 
