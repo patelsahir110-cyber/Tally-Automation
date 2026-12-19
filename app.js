@@ -9028,318 +9028,181 @@ async function sendBankVouchersToTally(mode) {
 
   const targetRows = all.filter((t) => targets.includes(t.id));
 
-  
-
-  // Set up full-page dispatch state
+  // Real sequential batch transfer (15 vouchers per TallyPrime task -> zero timeout, real per-voucher verification)
+  const batchSize = 15;
+  const totalBatches = Math.ceil(targets.length / batchSize);
 
   state.activeDispatch = {
-
     total: targets.length,
-
     targetIds: targets,
-
-    targetRows: targetRows.map(r => ({ ...r })),
-
+    targetRows: targetRows.map((r) => ({ ...r })),
+    processed: 0,
     sent: 0,
-
     succeeded: 0,
-
     failed: 0,
-
-    percent: 10,
-
-    currentIdx: 0,
-
-    step: `Enqueuing ${targets.length} vouchers to Desktop Connector...`,
-
-    logs: [`[${new Date().toLocaleTimeString()}] Starting sequential dispatch stream for ${targets.length} vouchers...`],
-
+    failedItems: [],
+    percent: 0,
+    batchNum: 0,
+    totalBatches,
+    step: `Preparing ${targets.length} vouchers in ${totalBatches} sequential batch(es)...`,
+    logs: [`[${new Date().toLocaleTimeString()}] Starting real sequential dispatch (${targets.length} vouchers in ${totalBatches} batches of up to ${batchSize})...`],
     completed: false,
-
+    stoppedWithError: false,
+    errorMessage: "",
+    cancelled: false,
     startTime: Date.now()
-
   };
 
-
-
   state.bankImportSendBusy = true;
-
-  // Navigate immediately to the dedicated full-page dispatch view!
-
   go("bank_dispatch");
 
-
-
   try {
-
-    const res = await api("/api/bank-statement/send-tally", {
-
-      method: "POST",
-
-      headers: { "Content-Type": "application/json" },
-
-      body: JSON.stringify({
-
-        statementId: state.bankImportStatement.id,
-
-        transactionIds: targets,
-
-        targetBankLedger: state.bankImportTargetLedger || "Bank Accounts",
-
-        company: state.tally?.company || state.selectedTallyCompany || "",
-
-        username: "guest-01",
-
-      }),
-
-    });
-
-
-
-    if (res && res.ok && res.taskId) {
-
-      // Mark queued in memory
-
-      for (const t of state.bankImportTransactions) {
-
-        if (targets.includes(t.id)) {
-
-          t.send_status = "queued";
-
-        }
-
+    for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+      if (state.activeDispatch?.cancelled) {
+        state.activeDispatch.stoppedWithError = true;
+        state.activeDispatch.errorMessage = "Transfer paused by user.";
+        break;
       }
 
+      const batchIds = targets.slice(bIdx * batchSize, (bIdx + 1) * batchSize);
+      const batchNum = bIdx + 1;
+      state.activeDispatch.batchNum = batchNum;
+      state.activeDispatch.step = `Sending Batch ${batchNum} of ${totalBatches} (${batchIds.length} vouchers) to TallyPrime...`;
+      render();
+
+      const res = await api("/api/bank-statement/send-tally", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          statementId: state.bankImportStatement.id,
+          transactionIds: batchIds,
+          targetBankLedger: state.bankImportTargetLedger || "Bank Accounts",
+          company: state.tally?.company || state.selectedTallyCompany || "",
+          username: "guest-01"
+        })
+      });
+
+      if (!res || !res.ok || !res.taskId) {
+        throw new Error((res && res.error) || `Batch ${batchNum} could not be queued to Tally Connector.`);
+      }
+
+      // Mark only current batch rows as queued while Tally Connector writes them
+      for (const t of state.bankImportTransactions) {
+        if (batchIds.includes(t.id)) {
+          t.send_status = "queued";
+        }
+      }
       persistLastTask();
 
-
-
-      state.activeDispatch.percent = 25;
-
-      state.activeDispatch.step = `Task registered (ID: ${res.taskId}). Desktop Connector is writing to TallyPrime Port 9000...`;
-
-      state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Task ${res.taskId} accepted by cloud queue. Polling desktop connector...`);
-
-      render();
-
-
-
       const taskId = res.taskId;
-
-      let isDone = false;
-
+      let batchDone = false;
       const pollStart = Date.now();
 
-      let simIndex = 0;
-
-
-
-      while (!isDone && (Date.now() - pollStart < 120000)) {
-
-        await new Promise((r) => setTimeout(r, 1000));
-
-        
-
-        // Advance simulated step progress while waiting
-
-        if (simIndex < targets.length) {
-
-          const rowItem = targetRows[simIndex] || {};
-
-          const vType = rowItem.deposit > 0 ? "Receipt" : "Payment";
-
-          const party = rowItem.assigned_ledger || "Party";
-
-          state.activeDispatch.currentIdx = simIndex;
-
-          state.activeDispatch.step = `Streaming Voucher #${simIndex + 1} of ${targets.length}: ${vType} to ${party}...`;
-
-          state.activeDispatch.percent = Math.min(100, Math.round(((simIndex + 1) / targets.length) * 100));
-
-          state.activeDispatch.sent = simIndex + 1;
-
-          state.activeDispatch.succeeded = simIndex + 1;
-
-          simIndex++;
-
-          render();
-
-        }
-
-
-
-        try {
-
-          const pollRes = await api(`/api/connector/task-status?id=${encodeURIComponent(taskId)}&username=guest-01`);
-
-          if (pollRes && pollRes.completed && pollRes.result) {
-
-            isDone = true;
-
-            const taskData = pollRes.result.data || {};
-
-            const vResults = taskData.voucherResults || [];
-
-            const importedCount = taskData.imported || 0;
-
-            const failedCount = taskData.failed || 0;
-
-
-
-            const resMap = {};
-
-            for (const vr of vResults) {
-
-              resMap[vr.id] = vr;
-
-            }
-
-
-
-            // Update main state and dispatch page state
-
-            for (const t of state.bankImportTransactions) {
-
-              if (resMap[t.id]) {
-
-                const vr = resMap[t.id];
-
-                if (vr.status === "imported") {
-
-                  t.send_status = "sent";
-
-                  t.send_error = "";
-
-                } else {
-
-                  t.send_status = "failed";
-
-                  t.send_error = vr.message || "Tally rejected";
-
-                }
-
-              }
-
-            }
-
-
-
-            for (const dr of state.activeDispatch.targetRows) {
-
-              if (resMap[dr.id]) {
-
-                const vr = resMap[dr.id];
-
-                dr.send_status = vr.status === "imported" ? "sent" : "failed";
-
-                dr.send_error = vr.message || "";
-
-              }
-
-            }
-
-
-
-            // Deselect sent transactions
-
-            state.bankImportSelectedIds = state.bankImportSelectedIds.filter((id) => !targets.includes(id));
-
-            persistLastTask();
-
-
-
-            // Complete full-page dispatch state
-
-            state.activeDispatch.percent = 100;
-
-            state.activeDispatch.completed = true;
-
-            state.activeDispatch.succeeded = importedCount;
-
-            state.activeDispatch.failed = failedCount;
-
-            state.activeDispatch.sent = targets.length;
-
-            state.activeDispatch.step = `Dispatch Complete: ${importedCount} vouchers imported into TallyPrime, ${failedCount} failed.`;
-
-            
-
-            for (const vr of vResults) {
-
-              const sign = vr.status === "imported" ? "✅" : "❌";
-
-              state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] ${sign} Voucher ${vr.id ? vr.id.slice(0, 8) : ""}: ${vr.message || vr.status}`);
-
-            }
-
-
-
-            state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] 🎉 Finished! ${importedCount} vouchers permanently created in TallyPrime Day Book.`);
-
-            render();
-
-            return;
-
+      // Poll up to 90 seconds per 15-voucher batch for real TallyPrime XML response (NO fake counter!)
+      while (!batchDone && (Date.now() - pollStart < 90000)) {
+        await new Promise((r) => setTimeout(r, 800));
+
+        const pollRes = await api(`/api/connector/task-status?id=${encodeURIComponent(taskId)}&username=guest-01`);
+        if (pollRes && pollRes.completed && pollRes.result) {
+          batchDone = true;
+          const taskData = pollRes.result.data || {};
+          const vResults = taskData.voucherResults || [];
+          const resMap = {};
+          for (const vr of vResults) {
+            if (vr.id) resMap[String(vr.id)] = vr;
           }
 
-        } catch (pollErr) {
+          let batchImported = 0;
+          let batchFailed = 0;
 
-          console.warn("Poll status error:", pollErr);
+          for (const bid of batchIds) {
+            const vr = resMap[String(bid)];
+            const tRow = state.bankImportTransactions.find((x) => String(x.id) === String(bid));
+            const drRow = state.activeDispatch.targetRows.find((x) => String(x.id) === String(bid));
 
+            if (vr && vr.status === "imported") {
+              batchImported += 1;
+              if (tRow) {
+                tRow.send_status = "sent";
+                tRow.send_error = "";
+              }
+              if (drRow) {
+                drRow.send_status = "sent";
+                drRow.send_error = "";
+              }
+              // Deselect only truly imported transactions
+              state.bankImportSelectedIds = state.bankImportSelectedIds.filter((id) => String(id) !== String(bid));
+            } else {
+              batchFailed += 1;
+              const errMsg = (vr && vr.message) ? vr.message : "No confirmation received from TallyPrime";
+              if (tRow) {
+                tRow.send_status = "failed";
+                tRow.send_error = errMsg;
+              }
+              if (drRow) {
+                drRow.send_status = "failed";
+                drRow.send_error = errMsg;
+              }
+              state.activeDispatch.failedItems.push({
+                id: bid,
+                date: tRow?.date || "",
+                narration: tRow?.narration || "",
+                ledger: tRow?.assigned_ledger || "",
+                amount: tRow ? (tRow.deposit > 0 ? tRow.deposit : tRow.withdrawal) : 0,
+                error: errMsg
+              });
+            }
+          }
+
+          state.activeDispatch.succeeded += batchImported;
+          state.activeDispatch.failed += batchFailed;
+          state.activeDispatch.processed += batchIds.length;
+          state.activeDispatch.sent = state.activeDispatch.succeeded;
+          state.activeDispatch.percent = Math.min(100, Math.round((state.activeDispatch.processed / state.activeDispatch.total) * 100));
+          state.activeDispatch.step = `Batch ${batchNum}/${totalBatches} complete: ${batchImported} imported${batchFailed > 0 ? `, ${batchFailed} failed` : ""}.`;
+          state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Batch ${batchNum}/${totalBatches}: ${batchImported} imported, ${batchFailed} failed.`);
+          persistLastTask();
+          render();
         }
-
       }
 
-
-
-      if (!isDone) {
-
-        state.activeDispatch.completed = true;
-
-        state.activeDispatch.percent = 100;
-
-        state.activeDispatch.step = "Dispatch request processed by Desktop Connector. Refreshing...";
-
-        state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Batch processed in background. Refreshing statement data...`);
-
-        if (state.bankImportStatement?.id) {
-
-          await loadBankStatementDetails(state.bankImportStatement.id);
-
+      if (!batchDone) {
+        // Revert any unconfirmed queued rows in this batch back to not_sent/failed in memory so table never lies
+        for (const bid of batchIds) {
+          const tRow = state.bankImportTransactions.find((x) => String(x.id) === String(bid));
+          if (tRow && tRow.send_status === "queued") {
+            tRow.send_status = "failed";
+            tRow.send_error = "Timed out waiting for Tally Connector confirmation";
+          }
         }
-
-        render();
-
+        throw new Error(`Desktop Connector did not respond in time on Batch ${batchNum}/${totalBatches}. Make sure TallyPrime and Tally Connector are open.`);
       }
-
-    } else {
-
-      state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] ❌ Error: ${res?.error || "Failed to queue vouchers."}`);
-
-      state.activeDispatch.step = res?.error || "Failed to dispatch vouchers.";
-
-      render();
-
     }
 
-  } catch (e) {
-
-    if (state.activeDispatch) {
-
-      state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] ❌ Dispatch exception: ${e.message}`);
-
-      state.activeDispatch.step = "Error: " + e.message;
-
+    if (!state.activeDispatch.stoppedWithError) {
+      state.activeDispatch.completed = true;
+      state.activeDispatch.percent = 100;
+      state.activeDispatch.step = state.activeDispatch.failed > 0
+        ? `Finished with ${state.activeDispatch.succeeded} imported and ${state.activeDispatch.failed} failed.`
+        : `All ${state.activeDispatch.succeeded} vouchers verified & imported into TallyPrime!`;
+      state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Finished: ${state.activeDispatch.succeeded} imported, ${state.activeDispatch.failed} failed.`);
     }
-
+    persistLastTask();
     render();
-
+  } catch (e) {
+    if (state.activeDispatch) {
+      state.activeDispatch.completed = false;
+      state.activeDispatch.stoppedWithError = true;
+      state.activeDispatch.errorMessage = e.message;
+      state.activeDispatch.step = "Stopped: " + e.message;
+      state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] ❌ Error: ${e.message}`);
+    }
+    persistLastTask();
+    render();
   } finally {
-
     state.bankImportSendBusy = false;
-
+    render();
   }
-
 }
 
 function clearBankSelection() {
@@ -9498,7 +9361,17 @@ function renderBankTransactionsTable() {
 
         } else if (item.send_status === "failed") {
 
-          readinessBadge = `<span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-500/15 text-rose-500 border border-rose-500/30 flex items-center gap-1.5 w-max" title="${escapeHtml(item.send_error || "Tally Rejected")}"><span class="material-symbols-outlined text-[14px]">error</span>Failed</span>`;
+          readinessBadge = `
+
+            <div class="flex flex-col gap-0.5">
+
+              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-rose-500/15 text-rose-500 border border-rose-500/30 flex items-center gap-1.5 w-max"><span class="material-symbols-outlined text-[14px]">error</span>Failed</span>
+
+              ${item.send_error ? `<span class="text-[10px] text-rose-500 max-w-[180px] truncate" title="${escapeHtml(item.send_error)}">${escapeHtml(item.send_error)}</span>` : ""}
+
+            </div>
+
+          `;
 
         } else if (item.send_status === "queued") {
 
@@ -18127,11 +18000,21 @@ function renderDispatchProgressModal() {
 
 async function returnFromBankDispatch() {
 
+  if (state.activeDispatch && !state.activeDispatch.completed && state.bankImportSendBusy) {
+
+    state.activeDispatch.cancelled = true;
+
+  }
+
+  const prevShowAi = state.showAiColumns;
+
   if (state.bankImportStatement?.id) {
 
     try {
 
       await loadBankStatementDetails(state.bankImportStatement.id);
+
+      state.showAiColumns = prevShowAi;
 
     } catch (e) {
 
@@ -18159,27 +18042,43 @@ function bankDispatchScreen() {
 
     targetRows: [],
 
+    processed: 0,
+
     sent: 0,
 
     succeeded: 0,
 
     failed: 0,
 
+    failedItems: [],
+
     percent: 0,
 
     step: "Dispatching...",
 
-    completed: true
+    completed: false,
+
+    stoppedWithError: false,
+
+    errorMessage: ""
 
   };
 
 
 
-  const percent = Math.min(100, Math.max(0, dp.percent || 0));
+  const sentCount = Number(dp.succeeded || 0);
 
-  const sentCount = dp.succeeded || dp.sent || 0;
+  const failedCount = Number(dp.failed || 0);
 
-  const remaining = Math.max(0, dp.total - sentCount);
+  const processedCount = Number(dp.processed !== undefined ? dp.processed : (sentCount + failedCount));
+
+  const remaining = Math.max(0, Number(dp.total || 0) - processedCount);
+
+  const percent = dp.total > 0 ? Math.min(100, Math.max(0, Math.round((processedCount / dp.total) * 100))) : 0;
+
+  const isPureSuccess = Boolean(dp.completed && !dp.stoppedWithError && failedCount === 0 && remaining === 0 && sentCount === dp.total);
+
+  const isFinishedWithErrors = Boolean((dp.completed && failedCount > 0) || dp.stoppedWithError);
 
 
 
@@ -18211,7 +18110,7 @@ function bankDispatchScreen() {
 
           <h2 class="text-display-lg font-black text-primary leading-tight">Sending Vouchers to TallyPrime</h2>
 
-          <p class="text-body-md text-outline/80">Direct transfer into TallyPrime Day Book.</p>
+          <p class="text-body-md text-outline/80">Real-time confirmed transfer into TallyPrime Day Book.</p>
 
         </div>
 
@@ -18237,21 +18136,47 @@ function bankDispatchScreen() {
 
 
 
-    <!-- Main Clean Progress Card: Single Unified Bar (Percentage & Count) -->
+    <!-- Main Honest Progress Card -->
 
-    <div class="glass-pro p-8 rounded-[2rem] border border-primary/20 bg-gradient-to-br from-primary/5 via-surface to-surface shadow-md space-y-6 max-w-3xl mx-auto mt-6">
+    <div class="glass-pro p-8 rounded-[2rem] border ${isFinishedWithErrors ? 'border-rose-500/30' : 'border-primary/20'} bg-gradient-to-br from-primary/5 via-surface to-surface shadow-md space-y-6 max-w-3xl mx-auto mt-6">
 
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-outline-variant/20 pb-4">
 
         <div>
 
-          <span class="text-xs font-bold uppercase tracking-wider text-primary flex items-center gap-1.5">
+          <span class="text-xs font-bold uppercase tracking-wider ${isPureSuccess ? 'text-emerald-600' : isFinishedWithErrors ? 'text-rose-500' : 'text-primary'} flex items-center gap-1.5">
 
-            ${dp.completed ? `<span class="material-symbols-outlined text-emerald-500 text-[18px]">verified</span> Completed` : `<span class="w-2 h-2 rounded-full bg-primary animate-ping"></span> In Progress`}
+            ${isPureSuccess
+
+              ? `<span class="material-symbols-outlined text-emerald-500 text-[18px]">verified</span> Completed`
+
+              : isFinishedWithErrors
+
+              ? `<span class="material-symbols-outlined text-rose-500 text-[18px]">error</span> ${dp.stoppedWithError ? "Stopped / Incomplete" : "Completed with Errors"}`
+
+              : `<span class="w-2 h-2 rounded-full bg-primary animate-ping"></span> Sending Batch ${dp.batchNum || 1} of ${dp.totalBatches || 1}`}
 
           </span>
 
-          <h3 class="text-lg font-black text-on-surface mt-1">${dp.completed ? "All Vouchers Sent Successfully" : "Sending Transactions to TallyPrime"}</h3>
+          <h3 class="text-lg font-black text-on-surface mt-1">
+
+            ${isPureSuccess
+
+              ? "All Vouchers Imported Successfully"
+
+              : dp.stoppedWithError
+
+              ? "Transfer Stopped Before Completing All Vouchers"
+
+              : failedCount > 0 && dp.completed
+
+              ? `Finished: ${sentCount} Imported, ${failedCount} Failed`
+
+              : "Sending Transactions to TallyPrime"}
+
+          </h3>
+
+          <p class="text-xs text-outline mt-1">${escapeHtml(dp.step || "")}</p>
 
         </div>
 
@@ -18259,7 +18184,7 @@ function bankDispatchScreen() {
 
           <div class="text-3xl font-black text-primary font-mono">${sentCount} / ${dp.total}</div>
 
-          <div class="text-xs font-bold text-outline">${percent}% Completed</div>
+          <div class="text-xs font-bold text-outline">${percent}% Processed</div>
 
         </div>
 
@@ -18267,13 +18192,13 @@ function bankDispatchScreen() {
 
 
 
-      <!-- Large Unified Progress Bar: Percentage and Number Simultaneous -->
+      <!-- Real Progress Bar -->
 
       <div class="space-y-2">
 
         <div class="flex justify-between items-center text-xs font-bold text-outline">
 
-          <span>Progress: ${sentCount} of ${dp.total} Sent</span>
+          <span>Confirmed in TallyPrime: ${sentCount} of ${dp.total}${failedCount > 0 ? ` (${failedCount} Failed)` : ""}</span>
 
           <span>${percent}%</span>
 
@@ -18281,7 +18206,7 @@ function bankDispatchScreen() {
 
         <div class="w-full bg-surface-container-high h-6 rounded-full overflow-hidden p-0.5 border border-outline-variant/30 shadow-inner">
 
-          <div class="bg-gradient-to-r from-primary via-indigo-500 to-emerald-500 h-full rounded-full transition-all duration-300 shadow-md shadow-primary/30" style="width: ${percent}%"></div>
+          <div class="bg-gradient-to-r ${isFinishedWithErrors && sentCount === 0 ? 'from-rose-500 to-rose-600' : 'from-primary via-indigo-500 to-emerald-500'} h-full rounded-full transition-all duration-300 shadow-md" style="width: ${percent}%"></div>
 
         </div>
 
@@ -18289,13 +18214,13 @@ function bankDispatchScreen() {
 
 
 
-      <!-- Clean Metric Badges (Total, Sent, Remaining) -->
+      <!-- Honest 4 Metric Badges -->
 
-      <div class="grid grid-cols-3 gap-4 text-center pt-2">
+      <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center pt-2">
 
         <div class="p-4 rounded-2xl bg-surface-container-low border border-outline-variant/20">
 
-          <div class="text-[10px] font-bold text-outline uppercase tracking-wider">Total Vouchers</div>
+          <div class="text-[10px] font-bold text-outline uppercase tracking-wider">Total Selected</div>
 
           <div class="text-2xl font-black text-on-surface mt-1">${dp.total}</div>
 
@@ -18303,9 +18228,17 @@ function bankDispatchScreen() {
 
         <div class="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700">
 
-          <div class="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Successfully Sent</div>
+          <div class="text-[10px] font-bold text-emerald-600 uppercase tracking-wider">Imported in Tally</div>
 
           <div class="text-2xl font-black text-emerald-600 mt-1">${sentCount}</div>
+
+        </div>
+
+        <div class="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/20 text-rose-600">
+
+          <div class="text-[10px] font-bold text-rose-500 uppercase tracking-wider">Failed / Error</div>
+
+          <div class="text-2xl font-black text-rose-500 mt-1">${failedCount}</div>
 
         </div>
 
@@ -18321,19 +18254,57 @@ function bankDispatchScreen() {
 
 
 
+      ${dp.errorMessage ? `
+
+        <div class="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 text-xs font-bold flex items-start gap-2">
+
+          <span class="material-symbols-outlined text-[18px] shrink-0">error</span>
+
+          <span>${escapeHtml(dp.errorMessage)}</span>
+
+        </div>
+
+      ` : ""}
+
+
+
+      ${(dp.failedItems && dp.failedItems.length > 0) ? `
+
+        <div class="p-4 rounded-xl bg-rose-500/5 border border-rose-500/25 space-y-2 max-h-56 overflow-y-auto">
+
+          <div class="text-xs font-black text-rose-600 uppercase tracking-wider">Failed Transactions (${dp.failedItems.length})</div>
+
+          ${dp.failedItems.slice(0, 50).map((f) => `
+
+            <div class="text-[11px] flex items-center justify-between gap-3 border-b border-rose-500/10 pb-1.5">
+
+              <span class="font-bold text-on-surface truncate">${escapeHtml(f.ledger || f.narration || f.id)}</span>
+
+              <span class="text-rose-500 font-mono text-[10px] shrink-0">${escapeHtml(f.error)}</span>
+
+            </div>
+
+          `).join("")}
+
+        </div>
+
+      ` : ""}
+
+
+
       <!-- Action Button -->
 
-      <div class="pt-4 flex justify-center">
+      <div class="pt-4 flex justify-center gap-3">
 
         <button 
 
-          class="px-8 py-3 rounded-xl ${dp.completed ? "bg-emerald-600 shadow-emerald-600/25" : "bg-primary shadow-primary/25"} text-white font-bold text-xs uppercase tracking-wider shadow-lg hover:brightness-110 flex items-center gap-2 transition-all"
+          class="px-8 py-3 rounded-xl ${isPureSuccess ? "bg-emerald-600 shadow-emerald-600/25" : "bg-primary shadow-primary/25"} text-white font-bold text-xs uppercase tracking-wider shadow-lg hover:brightness-110 flex items-center gap-2 transition-all"
 
           onclick="returnFromBankDispatch()">
 
-          <span class="material-symbols-outlined text-[18px]">${dp.completed ? "check" : "arrow_back"}</span>
+          <span class="material-symbols-outlined text-[18px]">${isPureSuccess ? "check" : "arrow_back"}</span>
 
-          <span>${dp.completed ? "Done & Return to Bank Statement" : "Return to Bank Statement"}</span>
+          <span>${isPureSuccess ? "Done & Return to Bank Statement" : "Return to Bank Statement"}</span>
 
         </button>
 
