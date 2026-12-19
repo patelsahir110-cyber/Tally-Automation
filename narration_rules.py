@@ -129,8 +129,8 @@ def extract_candidate_party(narration: str) -> Optional[Tuple[str, str]]:
         if len(p) >= 3 and p.lower() not in CITIES and p.lower() not in BANNED_WORDS:
             return (p.title()[:35], p)
 
-    # 6. UPI Handle: user@bank
-    upi_at = re.search(r'([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak|o)', n, re.I)
+    # 6. UPI Handle: user@bank (including truncated @p / @o / @ok... handles)
+    upi_at = re.search(r'([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]*|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak|p|o)\b', n, re.I)
     if upi_at:
         handle = upi_at.group(1)
         if not re.match(r'^\d+$', handle) and len(re.findall(r'[a-zA-Z]', handle)) >= 3:
@@ -480,11 +480,11 @@ def find_deterministic_tally_match(extracted_name: str, existing_ledgers: List[D
 def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, deposit: float, withdrawal: float) -> Dict[str, Any]:
     """
     Validates Gemini 2.5 Flash extraction output for a single bank row.
-    Rules:
-    - Playbook clear cases (Cash/Contra, Bank Charges, Interest, Fuel, Tax, EMI) map deterministically.
-    - Never allows numbers, bank stopwords, or city-only strings as extracted names.
-    - When no identifiable party or purpose exists in narration -> strictly returns 'Assess'.
-    - Sets Tally group accurately by Debit (Withdrawal -> Sundry Creditors) vs Credit (Deposit -> Sundry Debtors).
+    Strict Priority:
+    1. Clear Party Name first (UPI @handle, NEFT/IMPS/RTGS party, Cheque party) — NEVER overridden by memo keywords like /Gst/ or /Painting/.
+    2. Clear Cash / Contra (ATM WDL, Cash Dep, Own Bank Transfer), explicit Bank Charges, or Bank Interest (only when NO party transfer exists).
+    3. Exact Expense or Name present in the narration (never inventing artificial labels like 'Duties & Taxes' or 'Food & Refreshment Expenses').
+    4. If unclear / numeric / only bank+city -> strictly 'Assess'.
     """
     n = clean_narration(raw_narration)
     n_lower = n.lower()
@@ -494,17 +494,58 @@ def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, depo
     default_group = "Sundry Debtors" if is_dep else "Sundry Creditors"
     v_type = "Receipt" if is_dep else "Payment"
 
-    # First check deterministic CA playbook rules (ATM/Cash, Bank Charges, Interest, Fuel, Utilities, Loan EMI)
-    pb = apply_playbook_rules(n, float(deposit or 0), float(withdrawal or 0), [])
-    if pb and pb.get("ledger"):
+    # Priority A: Unambiguous ATM / Branch Cash / Contra movement
+    if any(k in n_lower for k in [
+        "cash wdl", "atm wdl", "atm/spcnl", "atm/sfcnm", "nfs/", "cash withdrawn",
+        "micro atm cash dep", "cash dep", "by cash -", "by cash-", "cash deposited"
+    ]):
         return {
-            "extracted_name": pb["ledger"],
+            "extracted_name": "Cash",
             "is_assess": False,
-            "group": pb["group"],
-            "voucher_type": pb.get("voucher_type", v_type),
-            "confidence": pb.get("confidence", "High"),
-            "reason": pb.get("reason", "Chartered Accountant rule match")
+            "group": "Cash-in-Hand",
+            "voucher_type": "Contra",
+            "confidence": "High",
+            "reason": "ATM / Branch cash movement mapped to Cash-in-Hand."
         }
+
+    # Transfer between own company bank accounts (only when explicit)
+    if any(k in n_lower for k in ["trfr from: auto pride", "transfer to ca", "transfer from ca", "cheque transfer to", "to own a/c", "self transfer"]):
+        return {
+            "extracted_name": "Bank Accounts",
+            "is_assess": False,
+            "group": "Bank Accounts",
+            "voucher_type": "Contra",
+            "confidence": "Medium",
+            "reason": "Internal bank transfer between own accounts."
+        }
+
+    # Check if this row is a person/business transfer (UPI/NEFT/IMPS/RTGS/CLG)
+    has_party_rail = ("@" in n) or any(tok in n_lower for tok in ["upi/", "/upi", "neft", "imps", "rtgs", "clg/"])
+
+    # Bank Charges & Bank Interest ONLY when NO external party rail is present
+    if not has_party_rail:
+        if any(k in n_lower for k in [
+            "sms alert", "debit card annual fee", "debit card chg", "card amc", "atmcard amc",
+            "nach fail", "insufficient bal", "chq return chg", "cheque return",
+            "comm - other misc", "bank charges", "service charges", "folio charges", "min bal chg"
+        ]):
+            return {
+                "extracted_name": "Bank Charges",
+                "is_assess": False,
+                "group": "Indirect Expenses",
+                "voucher_type": "Payment",
+                "confidence": "High",
+                "reason": "Explicit bank fee or penalty charge."
+            }
+        if any(k in n_lower for k in [":int.pd:", "int.pd:", "credit interest", "interest credit", "int. paid", "savings interest", "fd interest"]):
+            return {
+                "extracted_name": "Bank Interest Income",
+                "is_assess": False,
+                "group": "Indirect Incomes",
+                "voucher_type": "Receipt" if is_dep else "Payment",
+                "confidence": "High",
+                "reason": "Explicit bank interest credit."
+            }
 
     cand = str(ai_item.get("extracted_name") or ai_item.get("party") or ai_item.get("ledger") or "").strip()
     group = str(ai_item.get("group") or "").strip()
@@ -521,33 +562,44 @@ def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, depo
             "group": default_group,
             "voucher_type": v_type,
             "confidence": "Low",
-            "reason": reason or "No identifiable party or purpose found in narration; marked Assess."
+            "reason": reason or "No identifiable party or expense found in narration; marked Assess."
         }
 
-    # Check if Gemini returned a recognized standard accounting head
-    if cand.lower() in STANDARD_HEADS:
-        if group not in ALLOWED_TALLY_GROUPS:
-            if cand.lower() == "cash":
-                group = "Cash-in-Hand"
-                v_type = "Contra"
-            elif cand.lower() == "bank accounts":
-                group = "Bank Accounts"
-                v_type = "Contra"
-            elif "interest" in cand.lower():
-                group = "Indirect Incomes"
-            elif "refund" in cand.lower() or "tax" in cand.lower():
-                group = "Duties & Taxes"
-            elif "loan" in cand.lower():
-                group = "Loans & Advances (Asset)"
+    # Prevent Gemini from artificially turning a party/UPI narration into 'Duties & Taxes' or invented category labels
+    invented_generic = {
+        "duties & taxes", "food & refreshment expenses", "fuel & conveyance expenses",
+        "telephone & internet expenses", "loan repayment", "vehicle running expenses",
+        "software subscriptions", "professional & legal fees"
+    }
+    if cand.lower() in invented_generic:
+        cand_in_narr = re.sub(r'[^a-z]', '', cand.lower()) in n_alnum
+        if not cand_in_narr:
+            det = extract_candidate_party(n)
+            if det:
+                cand = det[0]
+                group = default_group
             else:
-                group = "Indirect Expenses"
+                cand = ""
+
+    # Check if Cash / Bank Charges / Bank Interest returned directly by Gemini
+    if cand.lower() in {"cash", "bank accounts", "bank charges", "bank interest income", "bank interest"}:
+        if cand.lower() == "cash":
+            group = "Cash-in-Hand"
+            v_type = "Contra"
+        elif cand.lower() == "bank accounts":
+            group = "Bank Accounts"
+            v_type = "Contra"
+        elif "interest" in cand.lower():
+            group = "Indirect Incomes"
+        else:
+            group = "Indirect Expenses"
         return {
             "extracted_name": cand,
             "is_assess": False,
             "group": group,
             "voucher_type": v_type,
             "confidence": "High",
-            "reason": reason or "Recognized accounting head."
+            "reason": reason or "Matched cash or bank head."
         }
 
     # Reject banned words, bank names, city names, pure numbers, or fabricated generic labels
@@ -578,18 +630,16 @@ def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, depo
         if len(re.findall(r'[a-zA-Z]', cand)) < 3 or cand.lower() in BANNED_WORDS or cand.lower() in CITIES or cand.lower() in STOPWORDS:
             cand = ""
 
-    # Verify extracted name actually relates to characters in the narration (prevent hallucination)
+    # Verify extracted name relates to characters in the narration (prevent hallucination)
     if cand:
         cand_alnum = re.sub(r'[^a-z]', '', cand.lower())
         toks = [re.sub(r'[^a-z]', '', t.lower()) for t in cand.split() if len(re.sub(r'[^a-z]', '', t.lower())) >= 3]
         in_narr = (cand_alnum and cand_alnum in n_alnum) or any(t in n_alnum for t in toks)
         if not in_narr:
-            # Fallback to deterministic extractor before giving up
             det = extract_candidate_party(n)
             cand = det[0] if det else ""
 
     if not cand:
-        # Final check: deterministic extractor for UPI/NEFT/IMPS/CLG before marking Assess
         det = extract_candidate_party(n)
         if det:
             cand = det[0]
@@ -600,13 +650,12 @@ def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, depo
                 "group": default_group,
                 "voucher_type": v_type,
                 "confidence": "Low",
-                "reason": "Narration lacks an identifiable party name (numbers/reference only); marked Assess."
+                "reason": "Narration lacks an identifiable party or expense name; marked Assess."
             }
 
     if group not in ALLOWED_TALLY_GROUPS:
         group = default_group
 
-    # Ensure party names strictly follow Receipt->Sundry Debtors and Payment->Sundry Creditors
     if group in {"Sundry Debtors", "Sundry Creditors"}:
         group = default_group
 
@@ -616,5 +665,5 @@ def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, depo
         "group": group,
         "voucher_type": v_type,
         "confidence": conf if conf != "Low" else "Medium",
-        "reason": reason or "Extracted party name from narration."
+        "reason": reason or "Extracted directly from narration."
     }
