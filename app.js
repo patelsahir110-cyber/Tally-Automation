@@ -112,9 +112,13 @@ const state = {
 
   showAiColumns: false,
 
-  groqAnalyzing: false,
+  aiExtracting: false,
 
-  groqProgress: { current: 0, total: 0 },
+  aiComparing: false,
+
+  aiBatchProgress: { batch: 0, totalBatches: 0, completedBatches: 0, currentRows: 0, totalRows: 0, modelUsed: "gemini-2.5-flash" },
+
+  geminiConfig: { checked: false, configured: false, masked: "" },
 
   tally: { online: false, message: "Checking Tally..." },
 
@@ -9592,43 +9596,61 @@ function renderBankTransactionsTable() {
 
                         ${state.showAiColumns ? `
 
-              <!-- Column 1: AI Suggest Ledger -->
+              <!-- Column 1: AI Extracted Name -->
 
               <td class="p-3">
 
-                ${item.ai_suggested_ledger ? `
+                ${item.ai_suggested_ledger ? (
 
-                  <div>
+                  item.ai_suggested_ledger.toLowerCase() === "assess" ? `
 
-                    <div class="flex items-center gap-1.5">
+                    <div>
 
-                      <span class="${item.ai_is_existing ? 'font-black text-slate-900 dark:text-white' : 'font-medium text-slate-700 dark:text-slate-300'} text-xs leading-tight">
+                      <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-black bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30">
 
-                        ${escapeHtml(item.ai_suggested_ledger)}
+                        <span class="material-symbols-outlined text-[13px]">help</span>
+
+                        <span>Assess</span>
 
                       </span>
 
-                      ${item.ai_is_existing 
+                      <div class="text-[10px] text-amber-600/80 dark:text-amber-400/80 font-medium mt-0.5">
 
-                        ? `<span class="px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-100 text-slate-800 border border-slate-300">In Tally</span>` 
+                        No party name in narration
 
-                        : `<span class="px-1.5 py-0.2 rounded text-[9px] font-medium text-slate-500 bg-slate-50 border border-slate-200">New</span>`}
-
-                    </div>
-
-                    <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">
-
-                      ${escapeHtml(item.ai_suggested_group || (isDep ? "Sundry Debtors" : "Sundry Creditors"))}
+                      </div>
 
                     </div>
 
-                  </div>
+                  ` : `
 
-                ` : `
+                    <div>
+
+                      <div class="flex items-center gap-1.5">
+
+                        <span class="${item.ai_is_existing ? 'font-black text-slate-900 dark:text-white' : 'font-semibold text-primary'} text-xs leading-tight">
+
+                          ${escapeHtml(item.ai_suggested_ledger)}
+
+                        </span>
+
+                      </div>
+
+                      <div class="text-[10px] text-slate-400 font-semibold uppercase tracking-wider mt-0.5">
+
+                        ${escapeHtml(item.ai_suggested_group || (isDep ? "Sundry Debtors" : "Sundry Creditors"))}
+
+                      </div>
+
+                    </div>
+
+                  `
+
+                ) : `
 
                   <span class="text-outline/40 text-[11px] italic flex items-center gap-1">
 
-                    ${state.groqAnalyzing ? '<span class="material-symbols-outlined text-[13px] animate-spin text-primary">sync</span> Analyzing...' : 'Not analyzed'}
+                    ${state.aiExtracting ? '<span class="material-symbols-outlined text-[13px] animate-spin text-primary">sync</span> Thinking...' : 'Not extracted'}
 
                   </span>
 
@@ -9636,67 +9658,99 @@ function renderBankTransactionsTable() {
 
               </td>
 
-              <!-- Column 2: Action / Create -->
+              <!-- Column 2: Indicator (Exists in TallyPrime / Create / Assess) -->
 
               <td class="p-3 text-center">
 
-                ${item.ai_suggested_ledger ? (
+                ${!item.ai_suggested_ledger ? `
 
-                  (item.assigned_ledger && item.assigned_ledger.toLowerCase() === item.ai_suggested_ledger.toLowerCase()) ? `
+                  <span class="text-outline/30 text-xs">—</span>
 
-                    <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold text-emerald-600 bg-emerald-50 border border-emerald-200 flex items-center gap-1 justify-center w-max mx-auto shadow-sm">
+                ` : (
 
-                      <span class="material-symbols-outlined text-[13px]">check</span> In Use
+                  (item.ai_suggested_ledger.toLowerCase() === "assess" || item.ai_compare_status === "assess") ? `
+
+                    <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25 w-max mx-auto" title="Unclear narration; assign manually from dropdown or + Create Ledger">
+
+                      <span class="material-symbols-outlined text-[13px]">warning</span>
+
+                      <span>Assess</span>
 
                     </span>
 
                   ` : (
 
-                    item.ai_is_existing ? `
+                    (item.ai_compare_status === "exists" || item.ai_is_existing) ? `
 
-                      <button 
+                      <div class="flex flex-col items-center gap-1">
 
-                        type="button" 
+                        <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[10px] font-black bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 w-max shadow-sm" title="${escapeHtml(item.ai_matched_tally_ledger ? 'Matched TallyPrime Ledger: ' + item.ai_matched_tally_ledger : 'Ledger already exists in TallyPrime')}">
 
-                        class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black active:scale-95 text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                          <span class="material-symbols-outlined text-[13px]">verified</span>
 
-                        onclick="useAiSuggestedLedger('${item.id}', true)"
+                          <span>Exists in TallyPrime</span>
 
-                        title="Assign existing Tally ledger and lock row">
+                        </span>
 
-                        <span class="material-symbols-outlined text-[13px]">bolt</span>
+                        ${(item.assigned_ledger && item.assigned_ledger.toLowerCase() === (item.ai_matched_tally_ledger || item.ai_suggested_ledger).toLowerCase()) ? `
 
-                        <span>Use Ledger</span>
+                          <span class="text-[9px] font-bold text-emerald-600">✓ Assigned</span>
 
-                      </button>
+                        ` : `
 
-                    ` : `
+                          <button
 
-                      <button 
+                            type="button"
 
-                        type="button" 
+                            class="px-2 py-0.5 rounded bg-slate-900 hover:bg-black text-white text-[10px] font-bold transition-all cursor-pointer"
 
-                        class="px-3 py-1.5 rounded-lg bg-primary hover:brightness-110 active:scale-95 text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+                            onclick="assignMatchedTallyLedger('${item.id}')"
 
-                        onclick="useAiSuggestedLedger('${item.id}', false)"
+                            title="Assign this existing TallyPrime ledger to the row">
 
-                        title="Create new ledger in Tally and lock row">
+                            Assign
 
-                        <span class="material-symbols-outlined text-[13px]">add_circle</span>
+                          </button>
 
-                        <span>Create &amp; Assign</span>
+                        `}
 
-                      </button>
+                      </div>
 
-                    `
+                    ` : (
+
+                      item.ai_compare_status === "create" ? `
+
+                        <button
+
+                          type="button"
+
+                          class="px-3 py-1.5 rounded-lg bg-primary hover:brightness-110 active:scale-95 text-white text-[11px] font-black inline-flex items-center gap-1 shadow-sm transition-all cursor-pointer mx-auto"
+
+                          onclick="createAndAssignFromIndicator('${item.id}')"
+
+                          title="Create '${escapeHtml(item.ai_suggested_ledger)}' under '${escapeHtml(item.ai_suggested_group || (isDep ? 'Sundry Debtors' : 'Sundry Creditors'))}' in TallyPrime and assign">
+
+                          <span class="material-symbols-outlined text-[13px]">add_circle</span>
+
+                          <span>Create</span>
+
+                        </button>
+
+                      ` : `
+
+                        <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold bg-surface-container text-outline border border-outline-variant/30" title="Click 'Compare with TallyPrime' at top to check if this ledger exists">
+
+                          ${state.aiComparing ? '<span class="material-symbols-outlined text-[12px] animate-spin text-primary">sync</span> Comparing...' : 'Pending Compare'}
+
+                        </span>
+
+                      `
+
+                    )
 
                   )
 
-                ) : `
-
-                  <span class="text-outline/30 text-xs">—</span>
-
-                `}
+                )}
 
               </td>
 
@@ -9762,9 +9816,9 @@ function renderBankTransactionsTable() {
 
             ${state.showAiColumns ? `
 
-              <th class="p-3 bg-violet-500/10 text-violet-700 dark:text-violet-300 font-bold whitespace-nowrap">✨ AI Suggest Ledger</th>
+              <th class="p-3 bg-violet-500/10 text-violet-700 dark:text-violet-300 font-bold whitespace-nowrap">✨ AI Extracted Name</th>
 
-              <th class="p-3 text-center bg-violet-500/10 text-violet-700 dark:text-violet-300 font-bold whitespace-nowrap">Use Ledger</th>
+              <th class="p-3 text-center bg-violet-500/10 text-violet-700 dark:text-violet-300 font-bold whitespace-nowrap">Indicator</th>
 
             ` : ""}
 
@@ -10162,21 +10216,49 @@ async function reconcileBankImportWithLiveMasters() {
 
 
 
-    // B) Re-evaluate ai_is_existing flag against live Tally masters
+    // B) Re-evaluate ai_is_existing & ai_compare_status against live Tally masters
 
     if (t.ai_suggested_ledger) {
 
       const sugLower = t.ai_suggested_ledger.trim().toLowerCase();
 
-      const nowExists = liveLedgerNamesLower.has(sugLower);
+      if (sugLower === "assess") {
 
-      const newFlag = nowExists ? 1 : 0;
+        t.ai_is_existing = 0;
 
-      if (t.ai_is_existing !== newFlag) {
+        t.ai_compare_status = "assess";
 
-        t.ai_is_existing = newFlag;
+      } else {
 
-        updatedAny = true;
+        const nowExists = liveLedgerNamesLower.has(sugLower);
+
+        const newFlag = nowExists ? 1 : 0;
+
+        if (t.ai_is_existing !== newFlag) {
+
+          t.ai_is_existing = newFlag;
+
+          updatedAny = true;
+
+        }
+
+        if (nowExists) {
+
+          t.ai_compare_status = "exists";
+
+          const exactMaster = liveMasters.find((m) => (m.name || "").trim().toLowerCase() === sugLower);
+
+          if (exactMaster) t.ai_matched_tally_ledger = exactMaster.name;
+
+        } else if (t.ai_compare_status === "exists") {
+
+          t.ai_compare_status = "create";
+
+          t.ai_matched_tally_ledger = "";
+
+          updatedAny = true;
+
+        }
 
       }
 
@@ -10248,233 +10330,21 @@ async function syncBankImportMasters() {
 
 
 
-async function applySelectedAiExisting() {
-
-  const allTxns = state.bankImportTransactions || [];
-
-  const selectedIds = state.bankImportSelectedIds || [];
-
-  
-
-  if (selectedIds.length === 0) {
-
-    alert("Please select records using the blue checkboxes first (or click the top header checkbox to select all).");
-
-    return;
-
-  }
-
-
-
-  const targets = allTxns.filter((t) => selectedIds.includes(t.id) && t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== "sent");
-
-  if (targets.length === 0) {
-
-    alert("None of the selected records have an existing Tally ledger suggested.");
-
-    return;
-
-  }
-
-
-
-  setNotice(`⏳ Assigning existing Tally ledgers for ${targets.length} selected records...`);
-
-  
-
-  const assignments = [];
-
-  for (const t of targets) {
-
-    t.assigned_ledger = t.ai_suggested_ledger;
-
-    t.is_locked = 1;
-
-    assignments.push({
-
-      id: t.id,
-
-      ledger: t.ai_suggested_ledger,
-
-      group: t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors"),
-
-      is_existing: true
-
-    });
-
-  }
-
-
-
-  persistLastTask();
-
-  renderBankImportTableContainer();
-
-  setNotice(`✅ Successfully assigned existing Tally ledgers for ${targets.length} selected records!`);
-
-
-
-  try {
-
-    await api("/api/bank-statement/bulk-assign-ai", {
-
-      method: "POST",
-
-      headers: { "Content-Type": "application/json" },
-
-      body: JSON.stringify({
-
-        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
-
-        assignments: assignments,
-
-        username: state.user?.username || "guest-01",
-
-        mode: "existing_only"
-
-      })
-
-    });
-
-  } catch (err) {
-
-    console.warn("Bulk assign error:", err);
-
-  }
-
-}
-
-
-
-async function createAndAssignSelectedAiNew() {
-
-  const allTxns = state.bankImportTransactions || [];
-
-  const selectedIds = state.bankImportSelectedIds || [];
-
-
-
-  if (selectedIds.length === 0) {
-
-    alert("Please select records using the blue checkboxes first (or click the top header checkbox to select all).");
-
-    return;
-
-  }
-
-
-
-  const targets = allTxns.filter((t) => selectedIds.includes(t.id) && t.ai_suggested_ledger && !t.ai_is_existing && t.send_status !== "sent");
-
-  if (targets.length === 0) {
-
-    alert("None of the selected records have new ledgers to create.");
-
-    return;
-
-  }
-
-
-
-  setNotice(`⏳ Creating & assigning new ledgers for ${targets.length} selected records...`);
-
-
-
-  const assignments = [];
-
-  for (const t of targets) {
-
-    t.assigned_ledger = t.ai_suggested_ledger;
-
-    t.is_locked = 1;
-
-    assignments.push({
-
-      id: t.id,
-
-      ledger: t.ai_suggested_ledger,
-
-      group: t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors"),
-
-      is_existing: false
-
-    });
-
-  }
-
-
-
-  // Add new ledgers to memory masters list so dropdowns recognize them
-
-  if (state.masters && Array.isArray(state.masters.masters)) {
-
-    const existingSet = new Set(state.masters.masters.map((m) => (m.name || "").toLowerCase()));
-
-    for (const a of assignments) {
-
-      if (!existingSet.has(a.ledger.toLowerCase())) {
-
-        existingSet.add(a.ledger.toLowerCase());
-
-        state.masters.masters.push({ type: "ledger", name: a.ledger, parent: a.group });
-
-      }
-
-    }
-
-  }
-
-
-
-  persistLastTask();
-
-  renderBankImportTableContainer();
-
-  setNotice(`✅ Created & assigned new ledgers for ${targets.length} selected records!`);
-
-
-
-  try {
-
-    await api("/api/bank-statement/bulk-assign-ai", {
-
-      method: "POST",
-
-      headers: { "Content-Type": "application/json" },
-
-      body: JSON.stringify({
-
-        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
-
-        assignments: assignments,
-
-        username: state.user?.username || "guest-01",
-
-        mode: "new_only"
-
-      })
-
-    });
-
-  } catch (err) {
-
-    console.warn("Bulk create error:", err);
-
-  }
-
-}
-
-
-
 function bankImportScreen() {
 
   const allBankTxns = state.bankImportTransactions || [];
 
-  const aiExistingCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== 'sent').length;
+  const aiExtractedCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_suggested_ledger.toLowerCase() !== "assess").length;
 
-  const aiNewCount = allBankTxns.filter((t) => t.ai_suggested_ledger && !t.ai_is_existing && t.send_status !== 'sent').length;
+  const aiAssessCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_suggested_ledger.toLowerCase() === "assess").length;
 
-  const aiTotalCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.send_status !== 'sent').length;
+  const aiExistingCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_suggested_ledger.toLowerCase() !== "assess" && (t.ai_compare_status === "exists" || t.ai_is_existing)).length;
+
+  const aiCreateCount = allBankTxns.filter((t) => t.ai_suggested_ledger && t.ai_suggested_ledger.toLowerCase() !== "assess" && t.ai_compare_status === "create").length;
+
+  const aiTotalCount = allBankTxns.filter((t) => t.ai_suggested_ledger).length;
+
+  const hasExtracted = aiTotalCount > 0;
 
 
 
@@ -10896,15 +10766,53 @@ function bankImportScreen() {
 
             id="btn-start-ai"
 
-            class="px-4 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 hover:brightness-110 text-white text-xs font-black shadow-md shadow-violet-600/30 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95"
+            class="px-4 py-1.5 rounded-xl bg-gradient-to-r from-violet-600 via-purple-600 to-indigo-600 hover:brightness-110 text-white text-xs font-black shadow-md shadow-violet-600/30 flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 ${(state.aiExtracting || state.aiComparing) ? 'opacity-70 cursor-not-allowed' : ''}"
 
-            onclick="startWithAiWorkflow()"
+            onclick="startGeminiExtractionWorkflow()"
 
-            title="Start AI engine to analyze all narrations sequentially and fulfill suggested ledgers">
+            ${(state.aiExtracting || state.aiComparing) ? 'disabled' : ''}
 
-            <span class="material-symbols-outlined text-[17px] ${state.groqAnalyzing ? 'animate-spin' : ''}">psychology</span>
+            title="Extract party & ledger names using Gemini 2.5 Flash thinking in batches of 100">
 
-            <span>${state.groqAnalyzing ? 'A.I Analyzing in Sequence...' : (state.showAiColumns ? '✨ A.I Mode Active' : '✨ Start with A.I')}</span>
+            <span class="material-symbols-outlined text-[17px] ${state.aiExtracting ? 'animate-spin' : ''}">psychology</span>
+
+            <span>${state.aiExtracting ? `Thinking Batch ${state.aiBatchProgress.batch}/${state.aiBatchProgress.totalBatches}...` : (hasExtracted ? '✨ Re-Run A.I Extract' : '✨ Enable A.I')}</span>
+
+          </button>
+
+          <button
+
+            type="button"
+
+            id="btn-compare-tally"
+
+            class="px-4 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-black shadow-md flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 ${(state.aiExtracting || state.aiComparing) ? 'opacity-60 cursor-not-allowed' : ''}"
+
+            onclick="compareWithTallyPrimeWorkflow()"
+
+            ${(state.aiExtracting || state.aiComparing) ? 'disabled' : ''}
+
+            title="Compare ALL extracted names with existing TallyPrime ledgers using Gemini 2.5 Flash thinking">
+
+            <span class="material-symbols-outlined text-[17px] ${state.aiComparing ? 'animate-spin' : ''}">compare_arrows</span>
+
+            <span>${state.aiComparing ? 'Thinking & Comparing...' : '🧠 Compare with TallyPrime'}</span>
+
+          </button>
+
+          <button
+
+            type="button"
+
+            class="px-3 py-1.5 rounded-xl border border-outline-variant/40 bg-surface-container hover:bg-surface-container-high text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+
+            onclick="configureGeminiApiKey()"
+
+            title="Configure or update your Gemini API Key (gemini-2.5-flash)">
+
+            <span class="material-symbols-outlined text-[15px] text-amber-500">key</span>
+
+            <span>Gemini Key</span>
 
           </button>
 
@@ -11040,143 +10948,85 @@ function bankImportScreen() {
 
 
 
-      <!-- Simple Clean AI Smart Engine Bar -->
-
-      ${state.showAiColumns ? `
-
-        <div class="p-4 bg-surface border border-outline-variant/40 rounded-2xl flex flex-wrap items-center justify-between gap-4 shadow-sm animate-fadeIn">
-
-          <div class="flex items-center gap-3">
-
-            <div class="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center font-bold">
-
-              <span class="material-symbols-outlined text-[22px] ${state.groqAnalyzing ? 'animate-spin' : ''}">psychology</span>
-
-            </div>
-
-            <div>
-
-              <div class="text-xs font-black text-on-surface flex items-center gap-2">
-
-                <span>AI Smart Ledger Engine</span>
-
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-surface-container text-outline">Fast Inference</span>
-
+      <!-- Gemini 2.5 Flash Batch Progress & Comparison Banner -->
+      ${(state.showAiColumns || state.aiExtracting || state.aiComparing) ? `
+        <div class="p-4 bg-surface border border-outline-variant/40 rounded-2xl flex flex-col gap-3 shadow-sm animate-fadeIn">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3">
+              <div class="w-10 h-10 rounded-xl bg-violet-500/15 text-violet-600 dark:text-violet-300 flex items-center justify-center font-bold">
+                <span class="material-symbols-outlined text-[22px] ${(state.aiExtracting || state.aiComparing) ? 'animate-spin' : ''}">psychology</span>
               </div>
-
-              ${state.groqAnalyzing ? `
-
-                <div class="flex items-center gap-2 mt-1">
-
-                  <span class="text-[11px] font-bold text-primary">Analyzing narrations sequentially: ${state.groqProgress.current} / ${state.groqProgress.total}</span>
-
-                  <div class="w-32 h-1.5 rounded-full bg-surface-container-high overflow-hidden">
-
-                    <div class="h-full bg-primary transition-all duration-200" style="width: ${Math.round((state.groqProgress.current / (state.groqProgress.total || 1)) * 100)}%"></div>
-
-                  </div>
-
+              <div>
+                <div class="text-xs font-black text-on-surface flex items-center gap-2 flex-wrap">
+                  <span>Gemini 2.5 Flash Intelligence</span>
+                  <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-violet-500/15 text-violet-700 dark:text-violet-300">Thinking Mode • 100/Batch</span>
+                  ${state.aiBatchProgress?.modelUsed ? `<span class="px-2 py-0.5 rounded text-[10px] font-mono bg-surface-container text-outline">${escapeHtml(state.aiBatchProgress.modelUsed)}</span>` : ''}
                 </div>
-
-              ` : `
-
-                <div class="text-[11px] text-outline font-medium mt-0.5">Select records using the blue checkboxes, then click an option below to assign.</div>
-
-              `}
-
+                ${state.aiExtracting ? `
+                  <div class="text-[11px] font-bold text-primary mt-1">
+                    Completed ${state.aiBatchProgress.completedBatches} of ${state.aiBatchProgress.totalBatches} batches — Currently thinking on Batch ${state.aiBatchProgress.batch} of ${state.aiBatchProgress.totalBatches} (${state.aiBatchProgress.currentRows} / ${state.aiBatchProgress.totalRows} rows)...
+                  </div>
+                ` : state.aiComparing ? `
+                  <div class="text-[11px] font-bold text-primary mt-1">
+                    Thinking &amp; comparing ALL ${allBankTxns.length} rows against live TallyPrime ledgers (case-insensitive &amp; duplicate check)...
+                  </div>
+                ` : `
+                  <div class="text-[11px] text-outline font-medium mt-0.5">
+                    Step 1 extracts party names (or marks unclear rows as <strong>Assess</strong>). Step 2 clicks <strong>Compare with TallyPrime</strong> to populate the <strong>Indicator</strong> column.
+                  </div>
+                `}
+              </div>
             </div>
-
+            <div class="flex items-center gap-2 flex-wrap">
+              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-surface-container text-on-surface border border-outline-variant/30">
+                Extracted: ${aiExtractedCount}
+              </span>
+              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25">
+                Assess: ${aiAssessCount}
+              </span>
+              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30">
+                Exists in TallyPrime: ${aiExistingCount}
+              </span>
+              <span class="px-2.5 py-1 rounded-lg text-[10px] font-bold bg-primary/15 text-primary border border-primary/30">
+                Need to Create: ${aiCreateCount}
+              </span>
+              ${aiExistingCount > 0 && !state.aiExtracting && !state.aiComparing ? `
+                <button
+                  type="button"
+                  class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-black text-white text-[11px] font-black flex items-center gap-1 shadow-sm transition-all cursor-pointer"
+                  onclick="assignAllMatchedExisting()"
+                  title="Assign all rows that matched existing TallyPrime ledgers">
+                  <span class="material-symbols-outlined text-[14px]">done_all</span>
+                  <span>Assign All Existing (${aiExistingCount})</span>
+                </button>
+              ` : ''}
+              <button
+                type="button"
+                class="px-2.5 py-1.5 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-outline hover:text-on-surface text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
+                onclick="toggleAiColumnsVisibility()"
+                title="Hide AI columns">
+                <span class="material-symbols-outlined text-[16px]">visibility_off</span>
+              </button>
+            </div>
           </div>
-
-
-
-          <div class="flex items-center gap-2.5 flex-wrap">
-
-            <!-- Button 1: Your existing ledger, do you want to assign it? -->
-
-            <button 
-
-              type="button"
-
-              class="px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
-
-              onclick="applySelectedAiExisting()"
-
-              ${state.groqAnalyzing ? 'disabled' : ''}
-
-              title="Assign suggested ledgers that already exist in TallyPrime for selected records">
-
-              <span class="material-symbols-outlined text-[16px]">task_alt</span>
-
-              <span>Assign Existing Tally Ledgers</span>
-
-            </button>
-
-
-
-            <!-- Button 2: Do you want to create those ledgers which are not created in TallyPrime but the AI itself created? -->
-
-            <button 
-
-              type="button"
-
-              class="px-4 py-2 rounded-xl bg-primary hover:brightness-110 text-white font-black text-xs shadow-sm flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
-
-              onclick="createAndAssignSelectedAiNew()"
-
-              ${state.groqAnalyzing ? 'disabled' : ''}
-
-              title="Create &amp; assign new ledgers that do not exist in TallyPrime for selected records">
-
-              <span class="material-symbols-outlined text-[16px]">add_task</span>
-
-              <span>Create &amp; Assign New Ledgers</span>
-
-            </button>
-
-
-
-            <button 
-
-              type="button"
-
-              class="px-3 py-2 rounded-xl border border-outline-variant/40 bg-surface-container hover:bg-surface-container-high text-on-surface text-xs font-bold flex items-center gap-1.5 transition-all cursor-pointer ${state.groqAnalyzing ? 'opacity-50 cursor-not-allowed' : ''}"
-
-              onclick="runGroqAiAnalysis()"
-
-              ${state.groqAnalyzing ? 'disabled' : ''}
-
-              title="Re-run AI narration analysis">
-
-              <span class="material-symbols-outlined text-[16px] ${state.groqAnalyzing ? 'animate-spin' : ''}">refresh</span>
-
-              <span>${state.groqAnalyzing ? 'Analyzing...' : 'Re-Analyze'}</span>
-
-            </button>
-
-
-
-            <button 
-
-              type="button"
-
-              class="px-2.5 py-2 rounded-xl border border-outline-variant/40 hover:bg-surface-container text-outline hover:text-on-surface text-xs font-bold flex items-center gap-1 transition-all cursor-pointer"
-
-              onclick="toggleAiColumnsVisibility()"
-
-              title="Hide AI columns">
-
-              <span class="material-symbols-outlined text-[16px]">visibility_off</span>
-
-            </button>
-
-          </div>
-
+          ${state.aiExtracting && state.aiBatchProgress.totalBatches > 0 ? `
+            <div class="space-y-2 pt-2 border-t border-outline-variant/20">
+              <div class="w-full h-2 rounded-full bg-surface-container-high overflow-hidden">
+                <div class="h-full bg-gradient-to-r from-violet-600 to-primary transition-all duration-300" style="width: ${Math.round((state.aiBatchProgress.currentRows / (state.aiBatchProgress.totalRows || 1)) * 100)}%"></div>
+              </div>
+              <div class="flex items-center gap-1.5 flex-wrap">
+                ${Array.from({ length: Math.min(state.aiBatchProgress.totalBatches, 15) }, (_, idx) => {
+                  const bNum = idx + 1;
+                  const isDone = bNum <= state.aiBatchProgress.completedBatches;
+                  const isActive = bNum === state.aiBatchProgress.batch && !isDone;
+                  return `<span class="px-2 py-0.5 rounded text-[10px] font-bold border ${isDone ? 'bg-emerald-500/15 text-emerald-700 border-emerald-500/30' : isActive ? 'bg-primary text-white border-primary animate-pulse' : 'bg-surface-container text-outline border-outline-variant/30'}">Batch ${bNum} ${isDone ? '✓' : isActive ? '⏳' : ''}</span>`;
+                }).join("")}
+                ${state.aiBatchProgress.totalBatches > 15 ? `<span class="text-[10px] text-outline font-bold">+${state.aiBatchProgress.totalBatches - 15} more</span>` : ''}
+              </div>
+            </div>
+          ` : ''}
         </div>
-
       ` : ''}
-
-
 
       <!-- Quick Replace & Assign Ledger to All Filtered Records -->
 
@@ -18620,559 +18470,469 @@ async function applyQuickReplaceLedgerToFiltered(ledgerArg) {
 
 // ==============================================================================
 
-// GROQ AI LEDGER SUGGESTION & AUTOMATION ENGINE
+// GEMINI 2.5 FLASH 2-STEP EXTRACTION & TALLYPRIME COMPARISON ENGINE
 
 // ==============================================================================
 
-function localClassifyNarration(narration, deposit, withdrawal) {
-  const n = String(narration || "").trim();
-  const isDep = Number(deposit || 0) > 0;
-  const nLower = n.toLowerCase();
-
-  const BANNED_WORDS = new Set([
-    "bank", "bank accounts", "cash", "cash-in-hand", "profit & loss a/c", "p&l",
-    "transfer", "cheque", "deposit", "withdrawal", "payment", "receipt", "contra",
-    "of i", "bak", "upi", "neft", "rtgs", "imps", "vps", "chg", "int", "ref", "bil", "inft",
-    "state", "india", "ltd", "pvt", "auto", "hyderabad", "mumbai", "delhi", "chennai", "kolkata",
-    "bengaluru", "bangalore", "pune", "ahmedabad", "guntur", "midland", "andhra"
-  ]);
-
-  const STOPWORDS = new Set([
-    "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
-    "axis", "hdfc", "sbi", "icici", "kotak", "state", "bank", "of", "india", "ltd", "pvt", "ors", "pay",
-    "andhra", "cash", "transfer", "ost", "ps", "wdl", "amt", "phone", "paytm", "gpay", "phonepe",
-    "hyderabad", "mumbai", "delhi", "chennai", "kolkata", "bengaluru", "pune", "ahmedabad", "guntur", "midland"
-  ]);
-
-  // 1. Cash / ATM / Contra (Strictly map to Cash-in-Hand)
-  if (/atm cash|cash wdl|cash dispenser|cash dep|self wdl|atm wdl|cdm|cash withdrawal|self cheque/i.test(nLower)) {
-    const hasCash = state.masters?.masters?.some((m) => (m.name || "").trim().toLowerCase() === "cash");
-    return ["Cash", "Cash-in-Hand", Boolean(hasCash)];
-  }
-
-  // 2. Inter-Bank Transfers (Contra)
-  if (/transfer to ca|transfer from ca|to own a\/c|from own a\/c|self transfer|ca to ca/i.test(nLower)) {
-    return ["Bank Accounts", "Bank Accounts", false];
-  }
-
-  // 3. Bank Charges (Indirect Expenses)
-  if (/chg:|charges|sms alert|service fee|folio charges|annual fee|card fee|debit card charges|bounce|inward return/i.test(nLower)) {
-    const hasChg = state.masters?.masters?.some((m) => (m.name || "").trim().toLowerCase() === "bank charges");
-    return ["Bank Charges", "Indirect Expenses", Boolean(hasChg)];
-  }
-
-  // 4. Bank Interest (Indirect Incomes)
-  if (/int\.pd|interest received|fd interest|savings interest|interest credited|credit interest|int:/i.test(nLower)) {
-    const hasInt = state.masters?.masters?.some((m) => (m.name || "").trim().toLowerCase() === "bank interest income");
-    return ["Bank Interest Income", "Indirect Incomes", Boolean(hasInt)];
-  }
-
-  // 5. Duties & Taxes
-  if (/gst payment|tds payment|advance tax|income tax|challan|commercial tax/i.test(nLower)) {
-    return ["Duties & Taxes", "Duties & Taxes", false];
-  }
-
-  // 6. Specific Business & Indirect Expenses
-  if (/electricity|tsspdcl|bescom|tneb|power bill/i.test(nLower)) {
-    return ["Electricity Expenses", "Indirect Expenses", false];
-  }
-  if (/swiggy|zomato|restaurant|dining|food|cafe|baker/i.test(nLower)) {
-    return ["Food & Refreshment Expenses", "Indirect Expenses", false];
-  }
-  if (/airtel|jio|vodafone|vi |broadband|bsnl|act corp|telephone/i.test(nLower)) {
-    return ["Telephone & Internet Expenses", "Indirect Expenses", false];
-  }
-  if (/petrol|fuel|diesel|hpcl|bpcl|iocl|filling station/i.test(nLower)) {
-    return ["Fuel & Conveyance Expenses", "Indirect Expenses", false];
-  }
-  if (/rent |rent\/|office rent|maintenance charges/i.test(nLower)) {
-    return ["Rent Expenses", "Indirect Expenses", false];
-  }
-  if (/audit fee|consultancy|professional fee|legal fee|ca fee/i.test(nLower)) {
-    return ["Professional & Legal Fees", "Indirect Expenses", false];
-  }
-  if (/\/car|car payment|car washing|motorbath|vehicle service/i.test(nLower)) {
-    return ["Vehicle Running Expenses", "Indirect Expenses", false];
-  }
-  if (/aws|google cloud|microsoft|zoho|canva|github|adobe/i.test(nLower)) {
-    return ["Software Subscriptions", "Indirect Expenses", false];
-  }
-  if (/salary|salaries|wages|payroll|staff salary/i.test(nLower)) {
-    return ["Salary & Wages", "Indirect Expenses", false];
-  }
-  if (/loan payment|emi |bajaj finance|chola|hdb/i.test(nLower)) {
-    return ["Loan Repayment", "Loans & Advances", false];
-  }
-
-  // 7. Check existing legitimate non-banned Tally masters
-  if (state.masters && Array.isArray(state.masters.masters)) {
-    for (const m of state.masters.masters) {
-      const mName = (m.name || "").trim();
-      const mLower = mName.toLowerCase();
-      if (BANNED_WORDS.has(mLower) || mLower.length < 4 || /\d{4,}/.test(mLower) || mName.startsWith("/")) {
-        continue;
-      }
-      const regex = new RegExp("\\b" + mLower.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "\\b", "i");
-      if (regex.test(nLower)) {
-        return [mName, m.parent || (isDep ? "Sundry Debtors" : "Sundry Creditors"), true];
-      }
+async function checkGeminiKeyStatus() {
+  try {
+    const res = await api("/api/ai/config");
+    if (res) {
+      state.geminiConfig = {
+        checked: true,
+        configured: Boolean(res.configured),
+        masked: res.masked || ""
+      };
     }
+  } catch (e) {
+    console.warn("Gemini config check notice:", e);
   }
+  return Boolean(localStorage.getItem("gemini_api_key") || state.geminiConfig?.configured);
+}
 
-  // 8. Extract from UPI handle: user@bank (strip digits & symbols)
-  const upiMatch = n.match(/([a-zA-Z0-9_\.\-]+)@(?:ok[a-zA-Z]+|icici|axis|hdfc|sbi|paytm|ybl|apl|ibl|kotak|o)/i);
-  if (upiMatch && upiMatch[1]) {
-    const rawHandle = upiMatch[1].replace(/\d+/g, " ").replace(/[_\.\-]+/g, " ").trim();
-    const handleWords = rawHandle.split(/\s+/).filter((w) => !STOPWORDS.has(w.toLowerCase()) && w.length >= 2);
-    if (handleWords.length > 0) {
-      const candidate = handleWords.join(" ").replace(/\b\w/g, (c) => c.toUpperCase()).slice(0, 30);
-      return [candidate, isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-    }
+async function configureGeminiApiKey() {
+  const existing = localStorage.getItem("gemini_api_key") || "";
+  const hint = state.geminiConfig?.configured
+    ? `Server key configured (${state.geminiConfig.masked || "active"}). Enter a new Gemini API key below to override, or cancel to keep existing:`
+    : "Paste your Google Gemini API key (used by gemini-2.5-flash):";
+  const entered = window.prompt(hint, existing);
+  if (entered === null) return false;
+  const trimmed = entered.trim();
+  if (!trimmed) {
+    localStorage.removeItem("gemini_api_key");
+    setNotice("Cleared browser Gemini API key override.");
+    render();
+    return Boolean(state.geminiConfig?.configured);
   }
-
-  // 9. Extract from slash-separated segments (STRICTLY filter out numbers & timestamps)
-  const parts = n.split(/[\/\|\:]+/).map((p) => p.trim()).filter(Boolean);
-  const candidateWords = [];
-  for (const p of parts) {
-    if (/^\d+$/.test(p) || (p.match(/\d/g) || []).length >= 4 || p.startsWith("/")) {
-      continue;
+  localStorage.setItem("gemini_api_key", trimmed);
+  try {
+    const res = await api("/api/ai/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apiKey: trimmed })
+    });
+    if (res && res.ok) {
+      state.geminiConfig = { checked: true, configured: true, masked: res.masked || "" };
     }
-    const clean = p.replace(/[\d\.\@\-\_]+/g, " ").trim();
-    const words = clean.split(/\s+/).filter((w) => !STOPWORDS.has(w.toLowerCase()) && w.length >= 3);
-    if (words.length > 0) {
-      candidateWords.push(words.join(" "));
-    }
+  } catch (e) {
+    console.warn("Could not store key on server:", e);
   }
+  setNotice("✅ Gemini API key saved! Ready to run Gemini 2.5 Flash extraction.");
+  render();
+  return true;
+}
 
-  if (candidateWords.length > 0) {
-    const bestWord = (candidateWords.length > 1 && candidateWords[candidateWords.length - 1].length >= 3) ? candidateWords[candidateWords.length - 1] : candidateWords[0];
-    let formatted = bestWord.replace(/\b\w/g, (c) => c.toUpperCase());
-    const lower = formatted.toLowerCase();
-    if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"].includes(lower)) {
-      formatted = `${formatted} ${isDep ? 'Customer' : 'Vendor'}`;
-    }
-    return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-  }
-
-  // 10. Clean general alphabetic fallback
-  const alphaWords = (n.match(/[a-zA-Z]{3,}/g) || []).filter((w) => !STOPWORDS.has(w.toLowerCase()));
-  if (alphaWords.length > 0) {
-    let formatted = alphaWords.slice(0, 2).join(" ").replace(/\b\w/g, (c) => c.toUpperCase());
-    const lower = formatted.toLowerCase();
-    if (["hyderabad", "delhi", "mumbai", "bangalore", "chennai", "kolkata", "pune", "guntur", "vijayawada"].includes(lower)) {
-      formatted = `${formatted} ${isDep ? 'Customer' : 'Vendor'}`;
-    }
-    return [formatted.slice(0, 30), isDep ? "Sundry Debtors" : "Sundry Creditors", false];
-  }
-
-  return [isDep ? "Customer Account" : "Vendor Account", isDep ? "Sundry Debtors" : "Sundry Creditors", false];
+async function ensureGeminiKeyReady() {
+  const localKey = (localStorage.getItem("gemini_api_key") || "").trim();
+  if (localKey) return localKey;
+  const hasAny = await checkGeminiKeyStatus();
+  if (hasAny) return "";
+  const ok = await configureGeminiApiKey();
+  if (!ok) return null;
+  return (localStorage.getItem("gemini_api_key") || "").trim();
 }
 
 function toggleAiColumnsVisibility() {
-
   state.showAiColumns = !state.showAiColumns;
-
   renderBankImportTableContainer();
-
   render();
-
 }
 
-
-
-function startWithAiWorkflow() {
-
+function startGeminiExtractionWorkflow() {
   const allTxns = state.bankImportTransactions || [];
-
   if (allTxns.length === 0) {
-
     alert("Please upload a bank statement PDF first.");
-
     return;
-
   }
-
-  state.showAiColumns = true;
-
-  render();
-
-
-
-  const alreadySuggested = allTxns.filter((t) => t.ai_suggested_ledger).length;
-
-  if (alreadySuggested === allTxns.length && !state.groqAnalyzing) {
-
-    setNotice(`✨ A.I mode active! All ${alreadySuggested} transactions have suggestions. Click "⚡ Apply All AI Suggestions" or click "Use & Lock" on any row.`);
-
-    return;
-
-  }
-
-  runGroqAiAnalysis();
-
+  if (state.aiExtracting || state.aiComparing) return;
+  runGeminiBatchExtraction();
 }
 
-
-
-async function runGroqAiAnalysis() {
+async function runGeminiBatchExtraction() {
   const stmt = state.bankImportStatement;
   const allTxns = state.bankImportTransactions || [];
-
   if (allTxns.length === 0) {
     alert("Please upload a bank statement PDF first.");
     return;
   }
 
-  state.showAiColumns = true;
-  state.groqAnalyzing = true;
-  state.groqProgress = { current: 0, total: allTxns.length };
-
-  // STRICT DEDUPLICATION: Initialize running session pool seeded with live Tally masters
-  state.suggestedLedgerPool = new Map();
-  if (state.masters && Array.isArray(state.masters.masters)) {
-    const BANNED_POOL = new Set(["bank", "cash", "bankaccounts", "cashinhand", "profitlossac", "pandl", "ofi", "bak"]);
-    for (const m of state.masters.masters) {
-      const mName = (m.name || "").trim();
-      const norm = mName.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (norm && norm.length >= 3 && !BANNED_POOL.has(norm) && !/\d{4,}/.test(norm) && !mName.startsWith("/")) {
-        state.suggestedLedgerPool.set(norm, {
-          ledger: mName,
-          group: m.parent || "Sundry Creditors",
-          is_existing: true
-        });
-      }
-    }
+  const keyOrEmptyIfServerConfigured = await ensureGeminiKeyReady();
+  if (keyOrEmptyIfServerConfigured === null) {
+    setNotice("⚠️ Gemini API key is required to run Gemini 2.5 Flash.");
+    render();
+    return;
   }
 
-  setNotice(`🤖 Starting continuous sequential A.I analysis on ${allTxns.length} bank narrations...`);
+  const batchSize = 100;
+  const totalBatches = Math.ceil(allTxns.length / batchSize);
+
+  state.showAiColumns = true;
+  state.aiExtracting = true;
+  state.aiBatchProgress = {
+    batch: 1,
+    totalBatches,
+    completedBatches: 0,
+    currentRows: 0,
+    totalRows: allTxns.length,
+    modelUsed: "gemini-2.5-flash"
+  };
+
+  setNotice(`🤖 Starting Gemini 2.5 Flash (Thinking Mode) extraction in ${totalBatches} batch(es) of 100...`);
   render();
 
-  const batchSize = 25; // Normal fast batch speed
+  const knownNamesSet = new Set();
   let processed = 0;
 
-  for (let i = 0; i < allTxns.length; i += batchSize) {
-    const chunk = allTxns.slice(i, i + batchSize);
+  for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+    const start = bIdx * batchSize;
+    const chunk = allTxns.slice(start, start + batchSize);
+    const batchNum = bIdx + 1;
 
-    const k1 = "gsk_qKCOYhGOLC01LVGMjWzX";
-    const k2 = "WGdyb3FYpu0V887GhbllEPZtKh7FowwD";
-    const activeKey = localStorage.getItem("groq_api_key") || (k1 + k2);
+    state.aiBatchProgress.batch = batchNum;
+    render();
+    setNotice(`🧠 Thinking Batch ${batchNum} of ${totalBatches} (rows ${start + 1}–${start + chunk.length})...`);
 
     try {
-      const res = await api("/api/ai/suggest-ledgers", {
+      const res = await api("/api/ai/extract-narrations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           statementId: stmt ? stmt.id : null,
           transactions: chunk,
-          apiKey: activeKey
+          knownNames: Array.from(knownNamesSet).slice(0, 250),
+          apiKey: keyOrEmptyIfServerConfigured
         })
       });
 
-      if (res && res.suggestions && Array.isArray(res.suggestions)) {
-        const map = {};
-        for (const s of res.suggestions) {
-          if (s.id) map[String(s.id)] = s;
-        }
-        for (const t of chunk) {
-          if (map[String(t.id)]) {
-            const s = map[String(t.id)];
-            t.ai_suggested_ledger = (s.ledger || "").trim();
-            t.ai_suggested_group = (s.group || "").trim();
-            t.ai_is_existing = s.is_existing ? 1 : 0;
-            t.ai_confidence = s.confidence || (s.is_existing ? "High" : "Medium");
-            t.ai_reason = s.reason || "";
-            t.ai_party = s.party || "";
+      if (res && res.needs_api_key) {
+        state.aiExtracting = false;
+        setNotice("⚠️ Gemini API key missing. Click 'Gemini Key' to enter your API key.");
+        render();
+        await configureGeminiApiKey();
+        return;
+      }
+
+      if (!res || !res.ok || !Array.isArray(res.results)) {
+        throw new Error((res && res.error) || "Extraction failed for this batch.");
+      }
+
+      if (res.model_used) {
+        state.aiBatchProgress.modelUsed = res.model_used;
+      }
+
+      const map = {};
+      for (const r of res.results) {
+        if (r.id) map[String(r.id)] = r;
+      }
+
+      for (const t of chunk) {
+        const s = map[String(t.id)];
+        if (s) {
+          t.ai_suggested_ledger = (s.extracted_name || "Assess").trim();
+          t.ai_suggested_group = (s.group || (Number(t.deposit || 0) > 0 ? "Sundry Debtors" : "Sundry Creditors")).trim();
+          t.ai_compare_status = s.compare_status || (t.ai_suggested_ledger.toLowerCase() === "assess" ? "assess" : "pending");
+          t.ai_is_existing = 0;
+          t.ai_matched_tally_ledger = "";
+          t.ai_confidence = s.confidence || (t.ai_suggested_ledger.toLowerCase() === "assess" ? "Low" : "Medium");
+          t.ai_reason = s.reason || "";
+          if (t.ai_suggested_ledger && t.ai_suggested_ledger.toLowerCase() !== "assess") {
+            knownNamesSet.add(t.ai_suggested_ledger);
           }
         }
       }
+
+      processed += chunk.length;
+      state.aiBatchProgress.completedBatches = batchNum;
+      state.aiBatchProgress.currentRows = Math.min(processed, allTxns.length);
+      persistLastTask();
+
+      renderBankImportTableContainer();
+      render();
+      setNotice(`✅ Completed Batch ${batchNum} of ${totalBatches} (${state.aiBatchProgress.currentRows}/${allTxns.length} rows extracted in real time)`);
     } catch (batchErr) {
-      console.warn("Batch API notice, applying instant smart classifier:", batchErr);
+      state.aiExtracting = false;
+      persistLastTask();
+      renderBankImportTableContainer();
+      render();
+      setNotice(`❌ Batch ${batchNum} stopped: ${batchErr.message}`);
+      alert(`Gemini Batch ${batchNum} error: ${batchErr.message}`);
+      return;
     }
-
-    // Safety: Ensure EVERY transaction in the chunk is 100% fulfilled without exception!
-    for (const t of chunk) {
-      if (!t.ai_suggested_ledger) {
-        const [l, g, isEx] = localClassifyNarration(t.narration, t.deposit, t.withdrawal);
-        t.ai_suggested_ledger = l;
-        t.ai_suggested_group = g;
-        t.ai_is_existing = isEx ? 1 : 0;
-        t.ai_confidence = isEx ? "High" : (l ? "Medium" : "Low");
-      }
-
-      // STRICT DEDUPLICATION: Check against running session pool
-      const lName = (t.ai_suggested_ledger || "").trim();
-      const norm = lName.toLowerCase().replace(/[^a-z0-9]/g, "");
-      if (norm) {
-        if (state.suggestedLedgerPool.has(norm)) {
-          const pooled = state.suggestedLedgerPool.get(norm);
-          t.ai_suggested_ledger = pooled.ledger;
-          t.ai_suggested_group = pooled.group || t.ai_suggested_group;
-          t.ai_is_existing = pooled.is_existing ? 1 : 0;
-        } else {
-          state.suggestedLedgerPool.set(norm, {
-            ledger: t.ai_suggested_ledger,
-            group: t.ai_suggested_group,
-            is_existing: Boolean(t.ai_is_existing)
-          });
-        }
-      }
-    }
-
-    processed += chunk.length;
-    state.groqProgress.current = Math.min(processed, allTxns.length);
-    persistLastTask();
-
-    // Immediately re-render table sequentially so user watches rows fulfill continuously!
-    renderBankImportTableContainer();
-    setNotice(`🤖 AI Analyzing in sequence: ${state.groqProgress.current} of ${allTxns.length} narrations (${Math.round((state.groqProgress.current / allTxns.length) * 100)}%)...`);
-
-    // 150ms gentle pacing for smooth visual progression
-    await new Promise((resolve) => setTimeout(resolve, 150));
   }
 
-  state.groqAnalyzing = false;
+  state.aiExtracting = false;
   persistLastTask();
   render();
-  setNotice(`✅ A.I has analyzed all ${allTxns.length} narrations! 100% complete and ready to use.`);
+  setNotice(`✅ Extraction complete across all ${totalBatches} batch(es)! Now click "🧠 Compare with TallyPrime" at the top.`);
 }
 
-async function useAiSuggestedLedger(id, isExisting = false) {
-
+async function compareWithTallyPrimeWorkflow() {
+  const stmt = state.bankImportStatement;
   const allTxns = state.bankImportTransactions || [];
-
-  const txn = allTxns.find((t) => String(t.id) === String(id));
-
-  if (!txn || !txn.ai_suggested_ledger) return;
-
-
-
-  const ledgerName = txn.ai_suggested_ledger.trim();
-
-  const groupName = txn.ai_suggested_group || (txn.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors");
-
-
-
-  // 1. INSTANTLY update memory state & table UI so user sees immediate feedback
-
-  txn.assigned_ledger = ledgerName;
-
-  txn.is_locked = 1;
-
-
-
-  // Add to masters list if new and not already existing
-
-  if (!isExisting && state.masters && Array.isArray(state.masters.masters)) {
-
-    const exists = state.masters.masters.some((m) => (m.name || "").toLowerCase() === ledgerName.toLowerCase());
-
-    if (!exists) {
-
-      state.masters.masters.push({ type: "ledger", name: ledgerName, parent: groupName });
-
-    }
-
+  if (allTxns.length === 0) {
+    alert("Please upload a bank statement PDF first.");
+    return;
   }
 
+  const extractedCount = allTxns.filter((t) => t.ai_suggested_ledger).length;
+  if (extractedCount === 0) {
+    alert("Please click '✨ Enable A.I' first so Gemini 2.5 Flash extracts the names from narrations, then click '🧠 Compare with TallyPrime'.");
+    return;
+  }
 
+  const keyOrEmptyIfServerConfigured = await ensureGeminiKeyReady();
+  if (keyOrEmptyIfServerConfigured === null) {
+    setNotice("⚠️ Gemini API key is required for TallyPrime comparison.");
+    render();
+    return;
+  }
 
-  persistLastTask();
-
-  renderBankImportTableContainer();
-
-  setNotice(`✅ Assigned "${ledgerName}" & locked row!`);
-
-
-
-  // 2. Persist to server via bulk-assign-ai
+  state.showAiColumns = true;
+  state.aiComparing = true;
+  setNotice(`🧠 Gemini 2.5 Flash is comparing ALL ${allTxns.length} extracted names against live TallyPrime ledgers...`);
+  render();
 
   try {
+    // Ensure we compare against the freshest masters snapshot available
+    await reconcileBankImportWithLiveMasters();
 
-    await api("/api/bank-statement/bulk-assign-ai", {
-
+    const res = await api("/api/ai/compare-tally-ledgers", {
       method: "POST",
-
       headers: { "Content-Type": "application/json" },
-
       body: JSON.stringify({
-
-        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
-
-        assignments: [{
-
-          id: txn.id,
-
-          ledger: ledgerName,
-
-          group: groupName,
-
-          is_existing: Boolean(isExisting)
-
-        }],
-
-        username: state.user?.username || "guest-01",
-
-        mode: isExisting ? "existing_only" : "new_only"
-
+        statementId: stmt ? stmt.id : null,
+        transactions: allTxns,
+        apiKey: keyOrEmptyIfServerConfigured
       })
-
     });
 
+    if (res && res.needs_api_key) {
+      state.aiComparing = false;
+      render();
+      await configureGeminiApiKey();
+      return;
+    }
+
+    if (!res || !res.ok || !Array.isArray(res.results)) {
+      throw new Error((res && res.error) || "TallyPrime comparison failed.");
+    }
+
+    if (res.model_used && res.model_used !== "deterministic-exact") {
+      state.aiBatchProgress.modelUsed = res.model_used;
+    }
+
+    const map = {};
+    for (const r of res.results) {
+      if (r.id) map[String(r.id)] = r;
+    }
+
+    for (const t of allTxns) {
+      const c = map[String(t.id)];
+      if (c) {
+        t.ai_suggested_ledger = c.extracted_name || t.ai_suggested_ledger;
+        t.ai_suggested_group = c.group || t.ai_suggested_group;
+        t.ai_compare_status = c.compare_status || "assess";
+        t.ai_is_existing = c.is_existing ? 1 : 0;
+        t.ai_matched_tally_ledger = c.matched_tally_ledger || "";
+        t.ai_reason = c.reason || t.ai_reason || "";
+      }
+    }
+
+    const sum = res.summary || {};
+    persistLastTask();
+    renderBankImportTableContainer();
+    setNotice(`✅ Comparison complete across ${res.tally_ledger_count || 0} TallyPrime ledgers: ${sum.exists || 0} Exist in TallyPrime, ${sum.create || 0} Need Create, ${sum.assess || 0} Assess.`);
   } catch (err) {
-
-    console.warn("Background assign error:", err);
-
+    setNotice(`❌ Compare error: ${err.message}`);
+    alert(`Comparison failed: ${err.message}`);
+  } finally {
+    state.aiComparing = false;
+    render();
   }
-
 }
 
-
-
-async function applyAllAiSuggestions(mode = "all") {
-
+async function assignMatchedTallyLedger(id) {
   const allTxns = state.bankImportTransactions || [];
+  const txn = allTxns.find((t) => String(t.id) === String(id));
+  if (!txn) return;
 
-  let withSuggestions = [];
+  const ledgerName = (txn.ai_matched_tally_ledger || txn.ai_suggested_ledger || "").trim();
+  if (!ledgerName || ledgerName.toLowerCase() === "assess") return;
 
+  const groupName = txn.ai_suggested_group || (Number(txn.deposit || 0) > 0 ? "Sundry Debtors" : "Sundry Creditors");
+  txn.assigned_ledger = ledgerName;
+  txn.is_locked = 1;
+  persistLastTask();
+  renderBankImportTableContainer();
+  setNotice(`✅ Assigned existing TallyPrime ledger "${ledgerName}" & locked row.`);
 
-
-  if (mode === "existing_only") {
-
-    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.ai_is_existing && t.send_status !== "sent");
-
-    if (withSuggestions.length === 0) {
-
-      alert("No existing Tally ledgers available to assign.");
-
-      return;
-
-    }
-
-  } else if (mode === "new_only") {
-
-    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && !t.ai_is_existing && t.ai_confidence !== "Low" && t.send_status !== "sent");
-
-    if (withSuggestions.length === 0) {
-
-      alert("No new ledgers to create.");
-
-      return;
-
-    }
-
-  } else {
-
-    withSuggestions = allTxns.filter((t) => t.ai_suggested_ledger && t.ai_confidence !== "Low" && t.send_status !== "sent");
-
-    if (withSuggestions.length === 0) {
-
-      alert("No AI suggestions available yet. Please click '✨ Start with A.I' first!");
-
-      return;
-
-    }
-
+  try {
+    await api("/api/bank-statement/bulk-assign-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
+        assignments: [{
+          id: txn.id,
+          ledger: ledgerName,
+          group: groupName,
+          is_existing: true
+        }],
+        username: state.user?.username || "guest-01",
+        mode: "existing_only"
+      })
+    });
+  } catch (err) {
+    console.warn("Assign matched ledger error:", err);
   }
+}
 
-
-
-  const modeLabel = mode === "existing_only" ? "Existing Tally Ledgers" : mode === "new_only" ? "New Ledgers to Create" : "All Suggestions";
-
-  setNotice(`⏳ Applying ${withSuggestions.length} AI suggested ledgers (${modeLabel})...`);
-
-
-
-  // 1. INSTANTLY update all rows in memory
+async function assignAllMatchedExisting() {
+  const allTxns = state.bankImportTransactions || [];
+  const targets = allTxns.filter(
+    (t) => t.ai_suggested_ledger && t.ai_suggested_ledger.toLowerCase() !== "assess" && (t.ai_compare_status === "exists" || t.ai_is_existing) && t.send_status !== "sent"
+  );
+  if (targets.length === 0) {
+    alert("No rows matched existing TallyPrime ledgers yet.");
+    return;
+  }
 
   const assignments = [];
-
-  for (const t of withSuggestions) {
-
-    const lName = (t.ai_suggested_ledger || "").trim();
-
-    const gName = t.ai_suggested_group || (t.deposit > 0 ? "Sundry Debtors" : "Sundry Creditors");
-
-    t.assigned_ledger = lName;
-
+  for (const t of targets) {
+    const ledgerName = (t.ai_matched_tally_ledger || t.ai_suggested_ledger).trim();
+    const groupName = t.ai_suggested_group || (Number(t.deposit || 0) > 0 ? "Sundry Debtors" : "Sundry Creditors");
+    t.assigned_ledger = ledgerName;
     t.is_locked = 1;
-
     assignments.push({
-
       id: t.id,
-
-      ledger: lName,
-
-      group: gName,
-
-      is_existing: Boolean(t.ai_is_existing)
-
+      ledger: ledgerName,
+      group: groupName,
+      is_existing: true
     });
-
   }
-
-
-
-  // Ensure new ledgers are added to state.masters.masters so dropdowns immediately recognize them
-
-  if (state.masters && Array.isArray(state.masters.masters)) {
-
-    const existingSet = new Set(state.masters.masters.map((m) => (m.name || "").toLowerCase()));
-
-    for (const a of assignments) {
-
-      if (!a.is_existing && !existingSet.has(a.ledger.toLowerCase())) {
-
-        existingSet.add(a.ledger.toLowerCase());
-
-        state.masters.masters.push({ type: "ledger", name: a.ledger, parent: a.group });
-
-      }
-
-    }
-
-  }
-
-
 
   persistLastTask();
-
   renderBankImportTableContainer();
-
   render();
-
-  setNotice(`✅ Applied & locked ${withSuggestions.length} ledgers successfully!`);
-
-
-
-  // 2. Persist all assignments to database in 1 single bulk call
+  setNotice(`✅ Assigned & locked ${assignments.length} existing TallyPrime ledger rows!`);
 
   try {
-
     await api("/api/bank-statement/bulk-assign-ai", {
-
       method: "POST",
-
       headers: { "Content-Type": "application/json" },
-
       body: JSON.stringify({
-
         statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
-
-        assignments: assignments,
-
+        assignments,
         username: state.user?.username || "guest-01",
-
-        mode: mode
-
+        mode: "existing_only"
       })
-
     });
-
   } catch (err) {
+    console.warn("Bulk assign existing error:", err);
+  }
+}
 
-    console.warn("Background bulk assign error:", err);
+async function createAndAssignFromIndicator(id) {
+  const allTxns = state.bankImportTransactions || [];
+  const txn = allTxns.find((t) => String(t.id) === String(id));
+  if (!txn || !txn.ai_suggested_ledger) return;
 
+  const rawName = txn.ai_suggested_ledger.trim();
+  if (!rawName || rawName.toLowerCase() === "assess") return;
+
+  const isDep = Number(txn.deposit || 0) > 0;
+  // Strictly follow Debit/Credit default unless a specific non-party accounting head was identified
+  const rawGroup = (txn.ai_suggested_group || "").trim();
+  const specificHeads = new Set([
+    "Cash-in-Hand", "Bank Accounts", "Indirect Expenses", "Indirect Incomes",
+    "Direct Expenses", "Direct Incomes", "Duties & Taxes", "Loans & Advances (Asset)"
+  ]);
+  const groupName = specificHeads.has(rawGroup) ? rawGroup : (isDep ? "Sundry Debtors" : "Sundry Creditors");
+
+  // Strict client-side case-insensitive duplicate guard before calling backend
+  const mastersList = state.masters?.masters || [];
+  const existingMaster = mastersList.find((m) => (m.name || "").trim().toLowerCase() === rawName.toLowerCase());
+  if (existingMaster) {
+    const exactName = existingMaster.name;
+    for (const r of allTxns) {
+      if ((r.ai_suggested_ledger || "").trim().toLowerCase() === exactName.toLowerCase()) {
+        r.ai_is_existing = 1;
+        r.ai_compare_status = "exists";
+        r.ai_matched_tally_ledger = exactName;
+      }
+    }
+    txn.assigned_ledger = exactName;
+    txn.is_locked = 1;
+    persistLastTask();
+    renderBankImportTableContainer();
+    setNotice(`ℹ️ "${exactName}" already exists in TallyPrime — assigned existing ledger without duplicating.`);
+    await assignMatchedTallyLedger(txn.id);
+    return;
   }
 
+  setNotice(`⏳ Creating "${rawName}" (${groupName}) in TallyPrime...`);
+  try {
+    const createRes = await api("/api/bank-statement/create-ledger", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: rawName,
+        parent: groupName,
+        openingBalance: "0",
+        username: state.user?.username || "guest-01"
+      })
+    });
+
+    const finalName = (createRes && createRes.name) ? createRes.name : rawName;
+    const finalGroup = (createRes && createRes.parent) ? createRes.parent : groupName;
+
+    // Update live in-memory masters immediately so this ledger cannot be created twice
+    if (state.masters && Array.isArray(state.masters.masters)) {
+      const alreadyInArr = state.masters.masters.some((m) => (m.name || "").trim().toLowerCase() === finalName.toLowerCase());
+      if (!alreadyInArr) {
+        state.masters.masters.push({ type: "ledger", name: finalName, parent: finalGroup });
+      }
+    }
+
+    // Flip ALL matching extracted rows across the statement to Exists in TallyPrime
+    const normFinal = finalName.toLowerCase().replace(/[^a-z0-9]/g, "");
+    for (const r of allTxns) {
+      const rNorm = (r.ai_suggested_ledger || "").trim().toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (rNorm && rNorm === normFinal) {
+        r.ai_suggested_ledger = finalName;
+        r.ai_is_existing = 1;
+        r.ai_compare_status = "exists";
+        r.ai_matched_tally_ledger = finalName;
+      }
+    }
+
+    txn.assigned_ledger = finalName;
+    txn.is_locked = 1;
+    persistLastTask();
+    renderBankImportTableContainer();
+    render();
+    setNotice(createRes && createRes.already_exists
+      ? `✅ "${finalName}" already existed in TallyPrime — assigned & locked!`
+      : `✅ Created "${finalName}" under "${finalGroup}" in TallyPrime & assigned!`);
+
+    await api("/api/bank-statement/bulk-assign-ai", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        statementId: state.bankImportStatement ? state.bankImportStatement.id : null,
+        assignments: [{
+          id: txn.id,
+          ledger: finalName,
+          group: finalGroup,
+          is_existing: true
+        }],
+        username: state.user?.username || "guest-01",
+        mode: "existing_only"
+      })
+    });
+  } catch (err) {
+    setNotice(`❌ Failed to create "${rawName}": ${err.message}`);
+    alert(`Create ledger error: ${err.message}`);
+  }
 }
 
