@@ -427,3 +427,194 @@ def validate_ai_response(resp: Dict[str, Any], raw_narration: str, deposit: floa
         "question": question,
         "is_existing": is_existing
     }
+
+
+STANDARD_HEADS = {
+    "cash", "bank accounts", "bank charges", "bank interest income",
+    "duties & taxes", "income tax refund", "fuel & conveyance expenses",
+    "telephone & internet expenses", "electricity expenses",
+    "food & refreshment expenses", "loan repayment", "salary & wages",
+    "rent expenses", "software subscriptions", "professional & legal fees",
+    "vehicle running expenses"
+}
+
+
+def normalize_ledger_key(name: str) -> str:
+    """Case-insensitive, whitespace/punctuation-insensitive ledger matching key."""
+    return re.sub(r'[^a-z0-9]', '', str(name or "").strip().lower())
+
+
+def find_deterministic_tally_match(extracted_name: str, existing_ledgers: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Strictly matches extracted_name against live TallyPrime ledgers:
+    1) Exact case-insensitive match (ignores Capital/Small letters).
+    2) Exact alphanumeric collapsed match (e.g. 'Vikranth Patel' <-> 'vikranthpatel').
+    Never matches banned/generic names like 'Bank' or 'Of I' unless extracted_name itself is 'Cash'.
+    """
+    raw = str(extracted_name or "").strip()
+    if not raw or raw.lower() == "assess":
+        return None
+
+    low = raw.lower()
+    norm = normalize_ledger_key(raw)
+    if not norm:
+        return None
+
+    # 1. Case-insensitive exact match
+    for ex in existing_ledgers:
+        ex_name = str(ex.get("name") or "").strip()
+        if ex_name and ex_name.lower() == low:
+            return ex
+
+    # 2. Alphanumeric normalized exact match (skip generic banned fragments < 4 chars)
+    if len(norm) >= 4:
+        for ex in existing_ledgers:
+            ex_name = str(ex.get("name") or "").strip()
+            ex_norm = normalize_ledger_key(ex_name)
+            if ex_norm and ex_norm == norm and ex_name.lower() not in {"bank", "bak", "of i"}:
+                return ex
+
+    return None
+
+
+def validate_gemini_extraction(ai_item: Dict[str, Any], raw_narration: str, deposit: float, withdrawal: float) -> Dict[str, Any]:
+    """
+    Validates Gemini 2.5 Flash extraction output for a single bank row.
+    Rules:
+    - Playbook clear cases (Cash/Contra, Bank Charges, Interest, Fuel, Tax, EMI) map deterministically.
+    - Never allows numbers, bank stopwords, or city-only strings as extracted names.
+    - When no identifiable party or purpose exists in narration -> strictly returns 'Assess'.
+    - Sets Tally group accurately by Debit (Withdrawal -> Sundry Creditors) vs Credit (Deposit -> Sundry Debtors).
+    """
+    n = clean_narration(raw_narration)
+    n_lower = n.lower()
+    n_alnum = re.sub(r'[^a-z]', '', n_lower)
+    is_dep = float(deposit or 0) > 0
+
+    default_group = "Sundry Debtors" if is_dep else "Sundry Creditors"
+    v_type = "Receipt" if is_dep else "Payment"
+
+    # First check deterministic CA playbook rules (ATM/Cash, Bank Charges, Interest, Fuel, Utilities, Loan EMI)
+    pb = apply_playbook_rules(n, float(deposit or 0), float(withdrawal or 0), [])
+    if pb and pb.get("ledger"):
+        return {
+            "extracted_name": pb["ledger"],
+            "is_assess": False,
+            "group": pb["group"],
+            "voucher_type": pb.get("voucher_type", v_type),
+            "confidence": pb.get("confidence", "High"),
+            "reason": pb.get("reason", "Chartered Accountant rule match")
+        }
+
+    cand = str(ai_item.get("extracted_name") or ai_item.get("party") or ai_item.get("ledger") or "").strip()
+    group = str(ai_item.get("group") or "").strip()
+    reason = str(ai_item.get("reason") or "").strip()
+    conf = str(ai_item.get("confidence") or "Medium").capitalize()
+    if conf not in {"High", "Medium", "Low"}:
+        conf = "Medium"
+
+    # Normalize Assess / empty / unknown values immediately
+    if not cand or cand.lower() in {"assess", "unknown", "na", "n/a", "none", "null", "needs review", "unidentified", "misc", "suspense"}:
+        return {
+            "extracted_name": "Assess",
+            "is_assess": True,
+            "group": default_group,
+            "voucher_type": v_type,
+            "confidence": "Low",
+            "reason": reason or "No identifiable party or purpose found in narration; marked Assess."
+        }
+
+    # Check if Gemini returned a recognized standard accounting head
+    if cand.lower() in STANDARD_HEADS:
+        if group not in ALLOWED_TALLY_GROUPS:
+            if cand.lower() == "cash":
+                group = "Cash-in-Hand"
+                v_type = "Contra"
+            elif cand.lower() == "bank accounts":
+                group = "Bank Accounts"
+                v_type = "Contra"
+            elif "interest" in cand.lower():
+                group = "Indirect Incomes"
+            elif "refund" in cand.lower() or "tax" in cand.lower():
+                group = "Duties & Taxes"
+            elif "loan" in cand.lower():
+                group = "Loans & Advances (Asset)"
+            else:
+                group = "Indirect Expenses"
+        return {
+            "extracted_name": cand,
+            "is_assess": False,
+            "group": group,
+            "voucher_type": v_type,
+            "confidence": "High",
+            "reason": reason or "Recognized accounting head."
+        }
+
+    # Reject banned words, bank names, city names, pure numbers, or fabricated generic labels
+    cand_low = cand.lower()
+    if (
+        cand_low in BANNED_WORDS
+        or cand_low in CITIES
+        or cand_low in STOPWORDS
+        or re.search(r'\d{4,}', cand)
+        or re.match(r'^[\d\s\.\/\-\@\:\*]+$', cand)
+        or re.search(r'\b(?:vendor|customer|unknown|upi party|bank party)\b', cand_low)
+    ):
+        cand = ""
+
+    # Strip banking rail codes/cities accidentally left on name (preserve legitimate business words like India/Auto)
+    RAIL_NOISE = {
+        "upi", "neft", "rtgs", "imps", "bil", "inft", "bak", "vps", "mmt", "atm", "chg", "int", "ref",
+        "axis", "hdfc", "sbi", "icici", "kotak", "andhra", "idbi", "canara", "syndicate", "baroda",
+        "federal", "pnb", "yes", "karur", "indusind", "hsbc", "dbs", "ost", "ps", "wdl"
+    }
+    if cand:
+        tokens = [t for t in re.split(r'\s+', cand) if t]
+        clean_tokens = [
+            t for t in tokens
+            if t.lower() not in RAIL_NOISE and t.lower() not in CITIES and not re.match(r'^\d+$', t)
+        ]
+        cand = " ".join(clean_tokens).strip()
+        if len(re.findall(r'[a-zA-Z]', cand)) < 3 or cand.lower() in BANNED_WORDS or cand.lower() in CITIES or cand.lower() in STOPWORDS:
+            cand = ""
+
+    # Verify extracted name actually relates to characters in the narration (prevent hallucination)
+    if cand:
+        cand_alnum = re.sub(r'[^a-z]', '', cand.lower())
+        toks = [re.sub(r'[^a-z]', '', t.lower()) for t in cand.split() if len(re.sub(r'[^a-z]', '', t.lower())) >= 3]
+        in_narr = (cand_alnum and cand_alnum in n_alnum) or any(t in n_alnum for t in toks)
+        if not in_narr:
+            # Fallback to deterministic extractor before giving up
+            det = extract_candidate_party(n)
+            cand = det[0] if det else ""
+
+    if not cand:
+        # Final check: deterministic extractor for UPI/NEFT/IMPS/CLG before marking Assess
+        det = extract_candidate_party(n)
+        if det:
+            cand = det[0]
+        else:
+            return {
+                "extracted_name": "Assess",
+                "is_assess": True,
+                "group": default_group,
+                "voucher_type": v_type,
+                "confidence": "Low",
+                "reason": "Narration lacks an identifiable party name (numbers/reference only); marked Assess."
+            }
+
+    if group not in ALLOWED_TALLY_GROUPS:
+        group = default_group
+
+    # Ensure party names strictly follow Receipt->Sundry Debtors and Payment->Sundry Creditors
+    if group in {"Sundry Debtors", "Sundry Creditors"}:
+        group = default_group
+
+    return {
+        "extracted_name": cand[:45],
+        "is_assess": False,
+        "group": group,
+        "voucher_type": v_type,
+        "confidence": conf if conf != "Low" else "Medium",
+        "reason": reason or "Extracted party name from narration."
+    }
