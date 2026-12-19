@@ -306,7 +306,7 @@ async function api(path, options = {}) {
 
   const data = await res.json().catch(() => ({}));
 
-  if (!res.ok) throw new Error(data.error || (data.errors || []).join(" ") || "Request failed");
+  if (!res.ok) throw new Error(data.error || (data.errors || []).join(" ") || `Request failed (HTTP ${res.status})`);
 
   return data;
 
@@ -8998,7 +8998,7 @@ async function sendBankVouchersToTally(mode) {
 
       const t = all.find((item) => item.id === id);
 
-      return t && t.assigned_ledger && t.send_status !== "sent";
+      return t && t.assigned_ledger && t.assigned_ledger.trim().toLowerCase() !== "assess" && t.send_status !== "sent";
 
     });
 
@@ -9012,11 +9012,11 @@ async function sendBankVouchersToTally(mode) {
 
   } else if (mode === "all_ready") {
 
-    targets = all.filter((t) => t.assigned_ledger && t.send_status !== "sent").map((t) => t.id);
+    targets = all.filter((t) => t.assigned_ledger && t.assigned_ledger.trim().toLowerCase() !== "assess" && t.send_status !== "sent").map((t) => t.id);
 
     if (targets.length === 0) {
 
-      setNotice("No ready vouchers to dispatch. Please assign ledgers first.");
+      setNotice("No assigned transactions found to send. Please assign ledgers first.");
 
       return;
 
@@ -9028,10 +9028,7 @@ async function sendBankVouchersToTally(mode) {
 
   const targetRows = all.filter((t) => targets.includes(t.id));
 
-  // Real sequential batch transfer (15 vouchers per TallyPrime task -> zero timeout, real per-voucher verification)
-  const batchSize = 15;
-  const totalBatches = Math.ceil(targets.length / batchSize);
-
+  // Continuous sequential 1-by-1 dispatch for ALL assigned transactions (NO 15-batch stop!)
   state.activeDispatch = {
     total: targets.length,
     targetIds: targets,
@@ -9042,10 +9039,8 @@ async function sendBankVouchersToTally(mode) {
     failed: 0,
     failedItems: [],
     percent: 0,
-    batchNum: 0,
-    totalBatches,
-    step: `Preparing ${targets.length} vouchers in ${totalBatches} sequential batch(es)...`,
-    logs: [`[${new Date().toLocaleTimeString()}] Starting real sequential dispatch (${targets.length} vouchers in ${totalBatches} batches of up to ${batchSize})...`],
+    step: `Sending all ${targets.length} assigned vouchers sequentially (1-by-1) to TallyPrime...`,
+    logs: [`[${new Date().toLocaleTimeString()}] Starting continuous sequential dispatch for all ${targets.length} assigned vouchers...`],
     completed: false,
     stoppedWithError: false,
     errorMessage: "",
@@ -9057,54 +9052,93 @@ async function sendBankVouchersToTally(mode) {
   go("bank_dispatch");
 
   try {
-    for (let bIdx = 0; bIdx < totalBatches; bIdx++) {
+    // Retry queuing up to 5 times if Render is restarting or Connector heartbeat is mid-cycle
+    let res = null;
+    let lastQueueErr = null;
+    for (let attempt = 1; attempt <= 5; attempt++) {
+      try {
+        res = await api("/api/bank-statement/send-tally", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            statementId: state.bankImportStatement.id,
+            transactionIds: targets,
+            targetBankLedger: state.bankImportTargetLedger || "Bank Accounts",
+            company: state.tally?.company || state.selectedTallyCompany || "",
+            username: "guest-01"
+          })
+        });
+        if (res && res.ok && res.taskId) {
+          lastQueueErr = null;
+          break;
+        }
+        lastQueueErr = new Error((res && res.error) || "Could not queue vouchers to Tally Connector.");
+      } catch (qErr) {
+        lastQueueErr = qErr;
+      }
+      if (attempt < 5) {
+        state.activeDispatch.step = `Connecting to Desktop Connector (retry ${attempt}/4)...`;
+        render();
+        await new Promise((r) => setTimeout(r, 2500));
+      }
+    }
+
+    if (lastQueueErr || !res || !res.ok || !res.taskId) {
+      throw lastQueueErr || new Error("Could not queue vouchers to Tally Connector.");
+    }
+
+    // Mark dispatched rows as queued while Desktop Connector writes all of them sequentially 1-by-1
+    for (const t of state.bankImportTransactions) {
+      if (targets.includes(t.id)) {
+        t.send_status = "queued";
+      }
+    }
+    persistLastTask();
+
+    const taskId = res.taskId;
+    let isDone = false;
+    const pollStart = Date.now();
+    const maxWaitMs = Math.max(600000, targets.length * 2000); // Dynamic generous timeout (10+ mins)
+    let consecutivePollErrors = 0;
+
+    state.activeDispatch.step = `Desktop Connector is writing all ${targets.length} assigned vouchers sequentially (1-by-1) to TallyPrime...`;
+    render();
+
+    while (!isDone && (Date.now() - pollStart < maxWaitMs)) {
       if (state.activeDispatch?.cancelled) {
         state.activeDispatch.stoppedWithError = true;
         state.activeDispatch.errorMessage = "Transfer paused by user.";
         break;
       }
 
-      const batchIds = targets.slice(bIdx * batchSize, (bIdx + 1) * batchSize);
-      const batchNum = bIdx + 1;
-      state.activeDispatch.batchNum = batchNum;
-      state.activeDispatch.step = `Sending Batch ${batchNum} of ${totalBatches} (${batchIds.length} vouchers) to TallyPrime...`;
-      render();
+      await new Promise((r) => setTimeout(r, 1500));
 
-      const res = await api("/api/bank-statement/send-tally", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          statementId: state.bankImportStatement.id,
-          transactionIds: batchIds,
-          targetBankLedger: state.bankImportTargetLedger || "Bank Accounts",
-          company: state.tally?.company || state.selectedTallyCompany || "",
-          username: "guest-01"
-        })
-      });
-
-      if (!res || !res.ok || !res.taskId) {
-        throw new Error((res && res.error) || `Batch ${batchNum} could not be queued to Tally Connector.`);
-      }
-
-      // Mark only current batch rows as queued while Tally Connector writes them
-      for (const t of state.bankImportTransactions) {
-        if (batchIds.includes(t.id)) {
-          t.send_status = "queued";
-        }
-      }
-      persistLastTask();
-
-      const taskId = res.taskId;
-      let batchDone = false;
-      const pollStart = Date.now();
-
-      // Poll up to 90 seconds per 15-voucher batch for real TallyPrime XML response (NO fake counter!)
-      while (!batchDone && (Date.now() - pollStart < 90000)) {
-        await new Promise((r) => setTimeout(r, 800));
-
+      try {
         const pollRes = await api(`/api/connector/task-status?id=${encodeURIComponent(taskId)}&username=guest-01`);
+        consecutivePollErrors = 0;
+
+        if (pollRes && !pollRes.completed && pollRes.progress) {
+          const prog = pollRes.progress;
+          const pProcessed = Number(prog.processed || 0);
+          const pImported = Number(prog.imported || 0);
+          const pFailed = Number(prog.failed || 0);
+          state.activeDispatch.processed = pProcessed;
+          state.activeDispatch.succeeded = pImported;
+          state.activeDispatch.failed = pFailed;
+          state.activeDispatch.sent = pImported;
+          state.activeDispatch.percent = targets.length > 0 ? Math.min(99, Math.round((pProcessed / targets.length) * 100)) : 0;
+          state.activeDispatch.step = prog.currentParty
+            ? `Sending #${pProcessed} of ${targets.length}: ${prog.currentParty}...`
+            : `Sent ${pProcessed} of ${targets.length} vouchers sequentially to TallyPrime...`;
+          render();
+        } else if (pollRes && !pollRes.completed) {
+          const elapsedSec = Math.round((Date.now() - pollStart) / 1000);
+          state.activeDispatch.step = `Desktop Connector is writing all ${targets.length} assigned vouchers sequentially (1-by-1) to TallyPrime... (${elapsedSec}s elapsed)`;
+          render();
+        }
+
         if (pollRes && pollRes.completed && pollRes.result) {
-          batchDone = true;
+          isDone = true;
           const taskData = pollRes.result.data || {};
           const vResults = taskData.voucherResults || [];
           const resMap = {};
@@ -9112,16 +9146,17 @@ async function sendBankVouchersToTally(mode) {
             if (vr.id) resMap[String(vr.id)] = vr;
           }
 
-          let batchImported = 0;
-          let batchFailed = 0;
+          let realImported = 0;
+          let realFailed = 0;
+          state.activeDispatch.failedItems = [];
 
-          for (const bid of batchIds) {
+          for (const bid of targets) {
             const vr = resMap[String(bid)];
             const tRow = state.bankImportTransactions.find((x) => String(x.id) === String(bid));
             const drRow = state.activeDispatch.targetRows.find((x) => String(x.id) === String(bid));
 
             if (vr && vr.status === "imported") {
-              batchImported += 1;
+              realImported += 1;
               if (tRow) {
                 tRow.send_status = "sent";
                 tRow.send_error = "";
@@ -9130,10 +9165,9 @@ async function sendBankVouchersToTally(mode) {
                 drRow.send_status = "sent";
                 drRow.send_error = "";
               }
-              // Deselect only truly imported transactions
               state.bankImportSelectedIds = state.bankImportSelectedIds.filter((id) => String(id) !== String(bid));
             } else {
-              batchFailed += 1;
+              realFailed += 1;
               const errMsg = (vr && vr.message) ? vr.message : "No confirmation received from TallyPrime";
               if (tRow) {
                 tRow.send_status = "failed";
@@ -9154,41 +9188,39 @@ async function sendBankVouchersToTally(mode) {
             }
           }
 
-          state.activeDispatch.succeeded += batchImported;
-          state.activeDispatch.failed += batchFailed;
-          state.activeDispatch.processed += batchIds.length;
-          state.activeDispatch.sent = state.activeDispatch.succeeded;
-          state.activeDispatch.percent = Math.min(100, Math.round((state.activeDispatch.processed / state.activeDispatch.total) * 100));
-          state.activeDispatch.step = `Batch ${batchNum}/${totalBatches} complete: ${batchImported} imported${batchFailed > 0 ? `, ${batchFailed} failed` : ""}.`;
-          state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Batch ${batchNum}/${totalBatches}: ${batchImported} imported, ${batchFailed} failed.`);
+          state.activeDispatch.succeeded = realImported;
+          state.activeDispatch.failed = realFailed;
+          state.activeDispatch.processed = targets.length;
+          state.activeDispatch.sent = realImported;
+          state.activeDispatch.percent = 100;
+          state.activeDispatch.completed = true;
+          state.activeDispatch.step = realFailed > 0
+            ? `Finished with ${realImported} imported and ${realFailed} failed.`
+            : `All ${realImported} assigned vouchers verified & imported into TallyPrime!`;
+          state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Finished: ${realImported} imported, ${realFailed} failed.`);
           persistLastTask();
           render();
+          return;
         }
-      }
-
-      if (!batchDone) {
-        // Revert any unconfirmed queued rows in this batch back to not_sent/failed in memory so table never lies
-        for (const bid of batchIds) {
-          const tRow = state.bankImportTransactions.find((x) => String(x.id) === String(bid));
-          if (tRow && tRow.send_status === "queued") {
-            tRow.send_status = "failed";
-            tRow.send_error = "Timed out waiting for Tally Connector confirmation";
-          }
+      } catch (pollErr) {
+        consecutivePollErrors += 1;
+        console.warn("Transient poll notice (will keep retrying):", pollErr);
+        if (consecutivePollErrors >= 20) {
+          throw new Error("Lost connection to server while waiting for TallyPrime confirmation: " + pollErr.message);
         }
-        throw new Error(`Desktop Connector did not respond in time on Batch ${batchNum}/${totalBatches}. Make sure TallyPrime and Tally Connector are open.`);
       }
     }
 
-    if (!state.activeDispatch.stoppedWithError) {
-      state.activeDispatch.completed = true;
-      state.activeDispatch.percent = 100;
-      state.activeDispatch.step = state.activeDispatch.failed > 0
-        ? `Finished with ${state.activeDispatch.succeeded} imported and ${state.activeDispatch.failed} failed.`
-        : `All ${state.activeDispatch.succeeded} vouchers verified & imported into TallyPrime!`;
-      state.activeDispatch.logs.push(`[${new Date().toLocaleTimeString()}] Finished: ${state.activeDispatch.succeeded} imported, ${state.activeDispatch.failed} failed.`);
+    if (!isDone && !state.activeDispatch.stoppedWithError) {
+      for (const bid of targets) {
+        const tRow = state.bankImportTransactions.find((x) => String(x.id) === String(bid));
+        if (tRow && tRow.send_status === "queued") {
+          tRow.send_status = "failed";
+          tRow.send_error = "Timed out waiting for Tally Connector confirmation";
+        }
+      }
+      throw new Error("Desktop Connector did not finish within the wait window. Please check Tally Connector status.");
     }
-    persistLastTask();
-    render();
   } catch (e) {
     if (state.activeDispatch) {
       state.activeDispatch.completed = false;
@@ -11108,25 +11140,27 @@ function bankImportScreen() {
 
     <!-- Step 4: Bottom Send to Tally Action Bar -->
 
+    ${(() => {
+
+      const allAssignedReady = allBankTxns.filter((t) => t.assigned_ledger && t.assigned_ledger.trim().toLowerCase() !== "assess" && t.send_status !== "sent");
+
+      const selectedAssignedReady = allBankTxns.filter((t) => state.bankImportSelectedIds.includes(t.id) && t.assigned_ledger && t.assigned_ledger.trim().toLowerCase() !== "assess" && t.send_status !== "sent");
+
+      return `
+
     <div class="glass-pro p-6 rounded-[2rem] border border-outline-variant/30 flex flex-col sm:flex-row items-center justify-between gap-4">
 
       <div class="text-xs text-outline">
 
-        ${
+        <span class="text-primary font-bold">${allAssignedReady.length} assigned transaction(s)</span> ready to send to TallyPrime
 
-          state.bankImportSelectedIds.length > 0
-
-            ? `<span class="text-primary font-bold">${state.bankImportSelectedIds.length} transaction(s) selected</span> ready for dispatch to TallyPrime.`
-
-            : `<span>Select transactions using individual checkboxes or click the top header checkbox to select all filtered transactions.</span>`
-
-        }
+        ${state.bankImportSelectedIds.length > 0 ? ` <span class="text-outline/80">(${selectedAssignedReady.length} of ${state.bankImportSelectedIds.length} selected are assigned — Assess/unassigned rows are skipped automatically)</span>` : `.`}
 
       </div>
 
 
 
-      <div class="flex items-center gap-3">
+      <div class="flex items-center gap-3 flex-wrap">
 
         <button 
 
@@ -11142,15 +11176,11 @@ function bankImportScreen() {
 
 
 
-        ${
-
-          state.bankImportSelectedIds.length > 0
-
-            ? `
+        ${selectedAssignedReady.length > 0 && selectedAssignedReady.length < allAssignedReady.length ? `
 
           <button 
 
-            class="px-6 py-2.5 rounded-xl bg-primary text-white text-xs font-black shadow-lg shadow-primary/25 hover:brightness-110 transition-all flex items-center gap-2 ${state.bankImportSendBusy ? "opacity-50 cursor-not-allowed" : ""}"
+            class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-black shadow-md transition-all flex items-center gap-2 ${state.bankImportSendBusy ? "opacity-50 cursor-not-allowed" : ""}"
 
             onclick="sendBankVouchersToTally('selected')"
 
@@ -11158,9 +11188,33 @@ function bankImportScreen() {
 
             <span class="material-symbols-outlined text-[18px]">send</span>
 
-            <span>Send Selected (${state.bankImportSelectedIds.length}) to TallyPrime</span>
+            <span>Send Selected Assigned (${selectedAssignedReady.length})</span>
 
           </button>
+
+        ` : ""}
+
+
+
+        <button 
+
+          class="px-6 py-2.5 rounded-xl ${allAssignedReady.length > 0 ? "bg-primary text-white shadow-lg shadow-primary/25 hover:brightness-110" : "bg-surface-container border border-outline-variant/30 text-outline/60 cursor-not-allowed"} text-xs font-black transition-all flex items-center gap-2"
+
+          onclick="sendBankVouchersToTally('all_ready')"
+
+          ${(state.bankImportSendBusy || allAssignedReady.length === 0) ? "disabled" : ""}
+
+          title="Send all assigned transactions one-by-one continuously until finished (skips Assess/unassigned rows)">
+
+          <span class="material-symbols-outlined text-[18px]">send</span>
+
+          <span>Send All Assigned (${allAssignedReady.length}) to TallyPrime</span>
+
+        </button>
+
+
+
+        ${state.bankImportSelectedIds.length > 0 ? `
 
           <button 
 
@@ -11172,31 +11226,15 @@ function bankImportScreen() {
 
           </button>
 
-        `
-
-            : `
-
-          <button 
-
-            class="px-6 py-2.5 rounded-xl bg-surface-container border border-outline-variant/30 text-outline/60 text-xs font-bold cursor-not-allowed flex items-center gap-2"
-
-            disabled
-
-            title="Please check one or more rows above to send">
-
-            <span class="material-symbols-outlined text-[18px]">send</span>
-
-            <span>Send Selected (0)</span>
-
-          </button>
-
-        `
-
-        }
+        ` : ""}
 
       </div>
 
     </div>
+
+      `;
+
+    })()}
 
   `
 
@@ -18154,7 +18192,7 @@ function bankDispatchScreen() {
 
               ? `<span class="material-symbols-outlined text-rose-500 text-[18px]">error</span> ${dp.stoppedWithError ? "Stopped / Incomplete" : "Completed with Errors"}`
 
-              : `<span class="w-2 h-2 rounded-full bg-primary animate-ping"></span> Sending Batch ${dp.batchNum || 1} of ${dp.totalBatches || 1}`}
+              : `<span class="w-2 h-2 rounded-full bg-primary animate-ping"></span> Sending Sequentially (1-by-1) • Continuous`}
 
           </span>
 
