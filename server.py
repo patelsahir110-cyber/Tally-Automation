@@ -89,7 +89,7 @@ except ImportError:
 
 
 
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 
 
 
@@ -1486,14 +1486,12 @@ def init_db() -> None:
 
 
         ensure_column(conn, "bank_transactions", "ai_suggested_ledger", "TEXT DEFAULT ''")
-
-
-
         ensure_column(conn, "bank_transactions", "ai_suggested_group", "TEXT DEFAULT ''")
-
-
-
         ensure_column(conn, "bank_transactions", "ai_is_existing", "INTEGER DEFAULT 0")
+        ensure_column(conn, "bank_transactions", "ai_compare_status", "TEXT DEFAULT ''")
+        ensure_column(conn, "bank_transactions", "ai_matched_tally_ledger", "TEXT DEFAULT ''")
+        ensure_column(conn, "bank_transactions", "ai_confidence", "TEXT DEFAULT ''")
+        ensure_column(conn, "bank_transactions", "ai_reason", "TEXT DEFAULT ''")
 
 
 
@@ -13092,6 +13090,136 @@ def get_groq_api_key(passed_key: str = "") -> str:
     return ""
 
 
+def get_gemini_api_key(passed_key: str = "") -> str:
+    """Resolves Gemini API key from request, environment variable, or SQLite settings."""
+    if passed_key and passed_key.strip():
+        return passed_key.strip()
+    for env_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.environ.get(env_name, "").strip()
+        if val:
+            return val
+    try:
+        with db() as conn:
+            row = conn.execute("SELECT value FROM settings WHERE key='gemini_api_key'").fetchone()
+            if row and row["value"]:
+                return row["value"].strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _parse_gemini_json_text(raw_text: str) -> dict[str, Any]:
+    """Extracts and parses JSON from Gemini response text, stripping any markdown fences."""
+    txt = (raw_text or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r'^```(?:json)?\s*', '', txt, flags=re.I)
+        txt = re.sub(r'\s*```$', '', txt).strip()
+    return json.loads(txt)
+
+
+def call_gemini_json(
+    api_key: str,
+    system_instruction: str,
+    user_payload_text: str,
+    thinking_budget: int = 2048,
+    timeout: int = 90
+) -> tuple[dict[str, Any], str]:
+    """
+    Calls Gemini 2.5 Flash (gemini-2.5-flash) with thinking enabled and strict JSON output.
+    Falls back to compatible Flash models only if the account lacks 2.5 access or returns 404/403.
+    Returns (parsed_json_dict, model_used).
+    """
+    if not api_key:
+        raise RuntimeError("Missing Gemini API key.")
+
+    model_candidates = [
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3.5-flash-lite",
+        "gemini-3.5-flash"
+    ]
+    last_err = None
+
+    for model_name in model_candidates:
+        is_25 = model_name.startswith("gemini-2.5")
+        gen_cfg: dict[str, Any] = {
+            "responseMimeType": "application/json"
+        }
+        if thinking_budget and thinking_budget > 0:
+            if is_25:
+                gen_cfg["thinkingConfig"] = {"thinkingBudget": int(thinking_budget)}
+            else:
+                gen_cfg["thinkingConfig"] = {"thinkingLevel": "medium"}
+
+        payload = {
+            "system_instruction": {"parts": [{"text": system_instruction}]},
+            "contents": [{"role": "user", "parts": [{"text": user_payload_text}]}],
+            "generationConfig": gen_cfg
+        }
+
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+        req = Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "x-goog-api-key": api_key,
+                "Content-Type": "application/json",
+                "User-Agent": "TallyAutomation/2.0"
+            },
+            method="POST"
+        )
+        try:
+            with urlopen(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+                candidates = body.get("candidates") or []
+                if not candidates:
+                    raise RuntimeError(f"Empty candidates from {model_name}")
+                parts = candidates[0].get("content", {}).get("parts") or []
+                answer_chunks = [p.get("text", "") for p in parts if not p.get("thought") and p.get("text")]
+                raw_out = "".join(answer_chunks).strip()
+                if not raw_out and parts:
+                    raw_out = "".join(p.get("text", "") for p in parts if p.get("text")).strip()
+                parsed = _parse_gemini_json_text(raw_out)
+                return parsed, model_name
+        except HTTPError as http_err:
+            err_body = ""
+            try:
+                err_body = http_err.read().decode("utf-8", errors="ignore")
+            except Exception:
+                pass
+            last_err = RuntimeError(f"Gemini HTTP {http_err.code} ({model_name}): {err_body[:300]}")
+            # Retry once without thinkingConfig if 400 complains about thinkingConfig / routing
+            if http_err.code == 400 and "thinking" in err_body.lower():
+                try:
+                    payload["generationConfig"] = {"responseMimeType": "application/json"}
+                    req2 = Request(
+                        url,
+                        data=json.dumps(payload).encode("utf-8"),
+                        headers={
+                            "x-goog-api-key": api_key,
+                            "Content-Type": "application/json",
+                            "User-Agent": "TallyAutomation/2.0"
+                        },
+                        method="POST"
+                    )
+                    with urlopen(req2, timeout=timeout) as resp2:
+                        body2 = json.loads(resp2.read().decode("utf-8"))
+                        parts2 = (body2.get("candidates") or [{}])[0].get("content", {}).get("parts") or []
+                        raw_out2 = "".join(p.get("text", "") for p in parts2 if not p.get("thought") and p.get("text")).strip()
+                        return _parse_gemini_json_text(raw_out2), model_name
+                except Exception as retry_err:
+                    last_err = retry_err
+            # Do not fall back if API key itself is invalid (400 API_KEY_INVALID / 401)
+            if "API_KEY_INVALID" in err_body or http_err.code == 401:
+                raise last_err
+            continue
+        except Exception as exc:
+            last_err = exc
+            continue
+
+    raise last_err or RuntimeError("Gemini API request failed.")
+
+
 
 
 
@@ -13177,6 +13305,17 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
 
 
+            return
+
+        if self.path.startswith("/api/ai/config"):
+            key_val = get_gemini_api_key()
+            masked = (key_val[:6] + "..." + key_val[-4:]) if len(key_val) > 10 else ("***" if key_val else "")
+            json_response(self, {
+                "ok": True,
+                "configured": bool(key_val),
+                "masked": masked,
+                "model": "gemini-2.5-flash"
+            })
             return
 
 
@@ -15479,6 +15618,436 @@ class DestockHandler(SimpleHTTPRequestHandler):
             json_response(self, {"ok": True, "suggestions": all_suggestions})
             return
 
+        if self.path.startswith("/api/ai/config"):
+            data = read_json(self)
+            new_key = str(data.get("apiKey") or data.get("geminiApiKey") or "").strip()
+            if not new_key:
+                json_response(self, {"ok": False, "error": "Gemini API key cannot be empty."}, 400)
+                return
+            with db() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO settings(key, value) VALUES('gemini_api_key', ?)",
+                    (new_key,)
+                )
+            masked = (new_key[:6] + "..." + new_key[-4:]) if len(new_key) > 10 else "***"
+            json_response(self, {"ok": True, "configured": True, "masked": masked, "model": "gemini-2.5-flash"})
+            return
+
+        if self.path.startswith("/api/ai/extract-narrations"):
+            data = read_json(self)
+            stmt_id = data.get("statementId")
+            api_key = get_gemini_api_key(data.get("apiKey", ""))
+            passed_txns = data.get("transactions", [])
+            known_names = [str(x).strip() for x in (data.get("knownNames") or []) if str(x).strip()][:250]
+
+            if not api_key:
+                json_response(self, {
+                    "ok": False,
+                    "needs_api_key": True,
+                    "error": "Gemini API key is missing. Please add your Gemini API key to start Gemini 2.5 Flash analysis."
+                }, 400)
+                return
+
+            with db() as conn:
+                if passed_txns:
+                    rows = passed_txns
+                elif stmt_id:
+                    rows = rows_to_dicts(conn.execute(
+                        "SELECT id, row_no, date, narration, deposit, withdrawal FROM bank_transactions WHERE statement_id=? ORDER BY row_no ASC",
+                        (stmt_id,)
+                    ).fetchall())
+                else:
+                    rows = []
+                comp_row = conn.execute("SELECT value FROM settings WHERE key='active_company'").fetchone()
+                active_company = data.get("company") or (comp_row["value"] if comp_row else "TallyPrime")
+
+            if not rows:
+                json_response(self, {"ok": False, "error": "No transactions provided for extraction."}, 400)
+                return
+
+            # Build masked batch payload (batches of up to 100)
+            batch_items = []
+            for r in rows[:100]:
+                dep = float(r.get("deposit") or 0)
+                wdl = float(r.get("withdrawal") or 0)
+                batch_items.append({
+                    "id": str(r.get("id")),
+                    "direction": "CREDIT (Deposit/Receipt)" if dep > 0 else "DEBIT (Withdrawal/Payment)",
+                    "amount": dep if dep > 0 else wdl,
+                    "narration": narration_rules.mask_sensitive_data(str(r.get("narration") or ""))[:180]
+                })
+
+            system_prompt = (
+                "You are an expert Senior Indian Chartered Accountant analyzing Indian bank statement narrations for TallyPrime.\n"
+                "Analyze each transaction carefully by thinking step-by-step about the payment rail (UPI, NEFT, IMPS, RTGS, ATM, Cash, Cheque, ACH/NACH, Charges, Interest, Tax).\n\n"
+                "Rules for extracted_name and group:\n"
+                "1. Clear accounting movements:\n"
+                "   - ATM / Cash withdrawal / Cash deposit -> extracted_name: \"Cash\", group: \"Cash-in-Hand\"\n"
+                "   - Transfer to/from own company account -> extracted_name: \"Bank Accounts\", group: \"Bank Accounts\"\n"
+                "   - Bank charges / SMS alerts / AMC / Bounce fee -> extracted_name: \"Bank Charges\", group: \"Indirect Expenses\"\n"
+                "   - Interest credited -> extracted_name: \"Bank Interest Income\", group: \"Indirect Incomes\"\n"
+                "   - GST / TDS / Income Tax / CBDT -> extracted_name: \"Duties & Taxes\" (or \"Income Tax Refund\" for credit refund), group: \"Duties & Taxes\"\n"
+                "   - Fuel/Petrol/HPCL/BPCL/IOCL -> \"Fuel & Conveyance Expenses\" (Indirect Expenses)\n"
+                "   - Telecom/Jio/Airtel/Vodafone -> \"Telephone & Internet Expenses\" (Indirect Expenses)\n"
+                "   - Electricity bill -> \"Electricity Expenses\" (Indirect Expenses)\n"
+                "   - Loan EMI / Bajaj Finance / Indiabulls / Home Credit -> \"Loan Repayment\" (Loans & Advances (Asset))\n"
+                "2. Party / Customer / Vendor payments (UPI, NEFT, IMPS, RTGS, Clearing):\n"
+                "   - Extract the clean human or business party name in Title Case (e.g., \"Vikranth Patel\", \"Ganesh Enterprises\", \"Sureshlaya\", \"Evercars India\").\n"
+                "   - Remove bank codes (HDFC, SBI, ICICI, ANDB, UTIB, KKBK, YESB, OF I, BAK), UPI handles (@okaxis, @oksbi), reference numbers, phone digits, and city names (Hyderabad, Guntur, Mumbai, Delhi, Midland).\n"
+                "   - For CREDIT (Deposit/Receipt) party -> group: \"Sundry Debtors\".\n"
+                "   - For DEBIT (Withdrawal/Payment) party -> group: \"Sundry Creditors\".\n"
+                "   - Keep naming 100% consistent across all rows in the batch and reuse matching canonical names from known_names when it is the same party.\n"
+                "3. STRICT ASSESS RULE:\n"
+                "   - If the narration only contains numbers, timestamps, reference IDs, bank codes, or city names (or just 'UPI' / 'VPS' / 'ACH' without any identifiable party or clear expense/purpose), DO NOT guess or invent a name!\n"
+                "   - In that case, strictly return extracted_name: \"Assess\" and confidence: \"Low\".\n\n"
+                "Return strictly valid JSON in this exact schema:\n"
+                "{\"results\": [{\"id\": \"<row id>\", \"extracted_name\": \"<Clean Party Name, Accounting Head, or Assess>\", \"group\": \"<Tally Group>\", \"confidence\": \"High|Medium|Low\", \"reason\": \"<brief 1-line reason>\"}]}"
+            )
+
+            user_payload = json.dumps({
+                "known_names": known_names,
+                "transactions": batch_items
+            }, ensure_ascii=False)
+
+            try:
+                parsed, model_used = call_gemini_json(api_key, system_prompt, user_payload, thinking_budget=2048, timeout=110)
+            except Exception as gem_err:
+                json_response(self, {
+                    "ok": False,
+                    "error": f"Gemini 2.5 Flash request failed: {gem_err}"
+                }, 502)
+                return
+
+            ai_results = parsed.get("results") or parsed.get("suggestions") or []
+            ai_by_id = {str(item.get("id") or item.get("row_id") or ""): item for item in ai_results}
+
+            session_pool: dict[str, str] = {}
+            for kn in known_names:
+                kn_key = narration_rules.normalize_ledger_key(kn)
+                if kn_key and kn.lower() != "assess":
+                    session_pool[kn_key] = kn
+
+            final_results = []
+            with db() as conn:
+                now = now_iso()
+                for r in rows[:100]:
+                    tid = str(r.get("id"))
+                    raw_n = str(r.get("narration") or "")
+                    dep = float(r.get("deposit") or 0)
+                    wdl = float(r.get("withdrawal") or 0)
+                    ai_item = ai_by_id.get(tid, {})
+
+                    validated = narration_rules.validate_gemini_extraction(ai_item, raw_n, dep, wdl)
+                    ext_name = validated["extracted_name"]
+
+                    if not validated["is_assess"]:
+                        norm_k = narration_rules.normalize_ledger_key(ext_name)
+                        if norm_k in session_pool:
+                            ext_name = session_pool[norm_k]
+                        elif norm_k:
+                            session_pool[norm_k] = ext_name
+
+                    compare_status = "assess" if ext_name.lower() == "assess" else "pending"
+                    conf = validated["confidence"]
+                    reason = validated["reason"]
+                    grp = validated["group"]
+
+                    conn.execute(
+                        """UPDATE bank_transactions
+                           SET ai_suggested_ledger=?, ai_suggested_group=?, ai_is_existing=0,
+                               ai_compare_status=?, ai_matched_tally_ledger='',
+                               ai_confidence=?, ai_reason=?, updated_at=?
+                           WHERE id=?""",
+                        (ext_name, grp, compare_status, conf, reason, now, tid)
+                    )
+
+                    final_results.append({
+                        "id": tid,
+                        "extracted_name": ext_name,
+                        "group": grp,
+                        "is_assess": (compare_status == "assess"),
+                        "compare_status": compare_status,
+                        "matched_tally_ledger": "",
+                        "is_existing": 0,
+                        "confidence": conf,
+                        "reason": reason
+                    })
+
+            try:
+                supabase_db.record_activity("GEMINI_EXTRACT", f"{len(final_results)} rows", "", model_used, "success", active_company)
+            except Exception:
+                pass
+
+            json_response(self, {
+                "ok": True,
+                "model_used": model_used,
+                "results": final_results
+            })
+            return
+
+        if self.path.startswith("/api/ai/compare-tally-ledgers"):
+            data = read_json(self)
+            stmt_id = data.get("statementId")
+            api_key = get_gemini_api_key(data.get("apiKey", ""))
+            passed_txns = data.get("transactions", [])
+
+            if not api_key:
+                json_response(self, {
+                    "ok": False,
+                    "needs_api_key": True,
+                    "error": "Gemini API key is missing. Please add your Gemini API key to compare with TallyPrime ledgers."
+                }, 400)
+                return
+
+            with db() as conn:
+                if passed_txns:
+                    rows = passed_txns
+                elif stmt_id:
+                    rows = rows_to_dicts(conn.execute(
+                        "SELECT id, row_no, date, narration, deposit, withdrawal, ai_suggested_ledger, ai_suggested_group FROM bank_transactions WHERE statement_id=? ORDER BY row_no ASC",
+                        (stmt_id,)
+                    ).fetchall())
+                else:
+                    rows = []
+
+                existing_masters = rows_to_dicts(
+                    conn.execute("SELECT name, parent FROM masters WHERE type IN ('ledger', 'gst_ledger') ORDER BY name ASC").fetchall()
+                )
+                comp_row = conn.execute("SELECT value FROM settings WHERE key='active_company'").fetchone()
+                active_company = data.get("company") or (comp_row["value"] if comp_row else "TallyPrime")
+
+            if not rows:
+                json_response(self, {"ok": False, "error": "No transactions found to compare."}, 400)
+                return
+
+            tally_by_lower = {}
+            tally_list_payload = []
+            for m in existing_masters:
+                m_name = str(m.get("name") or "").strip()
+                m_parent = str(m.get("parent") or "").strip()
+                if m_name:
+                    tally_by_lower[m_name.lower()] = {"name": m_name, "parent": m_parent}
+                    tally_list_payload.append({"name": m_name, "group": m_parent})
+
+            # Collect unique extracted names across ALL rows (excluding Assess / empty)
+            unique_extracted: dict[str, dict[str, Any]] = {}
+            for r in rows:
+                ext = str(r.get("ai_suggested_ledger") or r.get("extracted_name") or "").strip()
+                if not ext or ext.lower() == "assess":
+                    continue
+                low_k = ext.lower()
+                if low_k not in unique_extracted:
+                    unique_extracted[low_k] = {
+                        "extracted_name": ext,
+                        "group": str(r.get("ai_suggested_group") or r.get("group") or "").strip()
+                    }
+
+            matched_map: dict[str, dict[str, Any]] = {}
+            unmatched_for_gemini: list[dict[str, str]] = []
+
+            # Step 1: Deterministic exact case-insensitive & alphanumeric matching
+            for low_k, info in unique_extracted.items():
+                det = narration_rules.find_deterministic_tally_match(info["extracted_name"], existing_masters)
+                if det:
+                    matched_map[low_k] = {
+                        "exists_in_tally": True,
+                        "matched_tally_ledger": det["name"],
+                        "tally_group": det.get("parent") or info["group"],
+                        "canonical_name": det["name"],
+                        "reason": f"Exact match with existing TallyPrime ledger '{det['name']}'."
+                    }
+                else:
+                    unmatched_for_gemini.append(info)
+
+            model_used = "deterministic-exact"
+            # Step 2: Gemini 2.5 Flash Thinking comparison for remaining unique names vs ALL TallyPrime ledgers
+            if unmatched_for_gemini and tally_list_payload:
+                compare_system = (
+                    "You are a Senior TallyPrime Auditor performing strict duplicate-prevention ledger matching.\n"
+                    "You are given:\n"
+                    "1) 'extracted_items': unique party/head names extracted from bank narrations.\n"
+                    "2) 'tally_ledgers': ALL existing ledgers currently created in TallyPrime.\n\n"
+                    "For EACH item in 'extracted_items':\n"
+                    "- Carefully compare against 'tally_ledgers' (ignoring uppercase/lowercase, extra spaces, minor UPI truncation, 'Pvt Ltd' vs 'Private Limited', or singular/plural differences).\n"
+                    "- If it represents the SAME real-world party or accounting ledger in 'tally_ledgers', set exists_in_tally: true and matched_tally_ledger to the EXACT verbatim 'name' from 'tally_ledgers'.\n"
+                    "- STRICT RULE: NEVER force a match between two different people or different businesses! Only match when genuinely the same entity or exact same accounting head.\n"
+                    "- Also check if two items inside 'extracted_items' are variations of the same party so they share one 'canonical_name' (preventing duplicate creation).\n"
+                    "- If no match exists in 'tally_ledgers', set exists_in_tally: false and matched_tally_ledger: \"\".\n\n"
+                    "Return strictly JSON:\n"
+                    "{\"comparisons\": [{\"extracted_name\": \"...\", \"exists_in_tally\": true|false, \"matched_tally_ledger\": \"...\", \"canonical_name\": \"...\", \"reason\": \"...\"}]}"
+                )
+
+                # Chunk unmatched names in groups of up to 120 so prompt stays compact while seeing full Tally ledger list
+                tally_names_only = [t["name"] for t in tally_list_payload]
+                for idx in range(0, len(unmatched_for_gemini), 120):
+                    chunk_names = unmatched_for_gemini[idx:idx + 120]
+                    compare_payload = json.dumps({
+                        "extracted_items": chunk_names,
+                        "tally_ledgers": tally_names_only
+                    }, ensure_ascii=False)
+                    try:
+                        parsed_cmp, m_used = call_gemini_json(api_key, compare_system, compare_payload, thinking_budget=2048, timeout=110)
+                        model_used = m_used
+                        for c_item in (parsed_cmp.get("comparisons") or []):
+                            ext_n = str(c_item.get("extracted_name") or "").strip()
+                            if not ext_n:
+                                continue
+                            low_k = ext_n.lower()
+                            if low_k in matched_map:
+                                continue
+                            is_ex = bool(c_item.get("exists_in_tally"))
+                            cand_tally = str(c_item.get("matched_tally_ledger") or "").strip()
+                            # Strictly verify cand_tally exists verbatim in TallyPrime!
+                            tally_rec = tally_by_lower.get(cand_tally.lower()) if cand_tally else None
+                            if is_ex and tally_rec:
+                                matched_map[low_k] = {
+                                    "exists_in_tally": True,
+                                    "matched_tally_ledger": tally_rec["name"],
+                                    "tally_group": tally_rec.get("parent") or unique_extracted.get(low_k, {}).get("group", ""),
+                                    "canonical_name": tally_rec["name"],
+                                    "reason": str(c_item.get("reason") or f"Matched existing TallyPrime ledger '{tally_rec['name']}'.")
+                                }
+                            else:
+                                canon = str(c_item.get("canonical_name") or ext_n).strip()
+                                if not canon or canon.lower() == "assess":
+                                    canon = ext_n
+                                # Double-check canon doesn't match TallyPrime deterministically!
+                                det2 = narration_rules.find_deterministic_tally_match(canon, existing_masters)
+                                if det2:
+                                    matched_map[low_k] = {
+                                        "exists_in_tally": True,
+                                        "matched_tally_ledger": det2["name"],
+                                        "tally_group": det2.get("parent") or "",
+                                        "canonical_name": det2["name"],
+                                        "reason": f"Matched existing TallyPrime ledger '{det2['name']}'."
+                                    }
+                                else:
+                                    matched_map[low_k] = {
+                                        "exists_in_tally": False,
+                                        "matched_tally_ledger": "",
+                                        "tally_group": "",
+                                        "canonical_name": canon,
+                                        "reason": str(c_item.get("reason") or "Not found in TallyPrime ledgers; ready to create.")
+                                    }
+                    except Exception as cmp_err:
+                        json_response(self, {
+                            "ok": False,
+                            "error": f"Gemini comparison failed: {cmp_err}"
+                        }, 502)
+                        return
+
+            # Build final row-level comparison updates across ALL rows
+            new_pool: dict[str, str] = {}
+            results = []
+            exists_count = 0
+            create_count = 0
+            assess_count = 0
+
+            with db() as conn:
+                now = now_iso()
+                for r in rows:
+                    tid = str(r.get("id"))
+                    ext = str(r.get("ai_suggested_ledger") or r.get("extracted_name") or "").strip()
+                    dep = float(r.get("deposit") or 0)
+                    wdl = float(r.get("withdrawal") or 0)
+                    is_dep = dep > 0
+                    cur_group = str(r.get("ai_suggested_group") or r.get("group") or ("Sundry Debtors" if is_dep else "Sundry Creditors")).strip()
+
+                    if not ext or ext.lower() == "assess":
+                        assess_count += 1
+                        conn.execute(
+                            "UPDATE bank_transactions SET ai_suggested_ledger='Assess', ai_is_existing=0, ai_compare_status='assess', ai_matched_tally_ledger='', updated_at=? WHERE id=?",
+                            (now, tid)
+                        )
+                        results.append({
+                            "id": tid,
+                            "extracted_name": "Assess",
+                            "group": cur_group,
+                            "compare_status": "assess",
+                            "is_existing": 0,
+                            "matched_tally_ledger": "",
+                            "reason": "Unclear narration marked Assess."
+                        })
+                        continue
+
+                    m_info = matched_map.get(ext.lower())
+                    if m_info and m_info.get("exists_in_tally"):
+                        exists_count += 1
+                        t_name = m_info["matched_tally_ledger"]
+                        t_grp = m_info.get("tally_group") or cur_group
+                        conn.execute(
+                            """UPDATE bank_transactions
+                               SET ai_suggested_ledger=?, ai_suggested_group=?, ai_is_existing=1,
+                                   ai_compare_status='exists', ai_matched_tally_ledger=?, ai_reason=?, updated_at=?
+                               WHERE id=?""",
+                            (t_name, t_grp, t_name, m_info.get("reason", ""), now, tid)
+                        )
+                        results.append({
+                            "id": tid,
+                            "extracted_name": t_name,
+                            "group": t_grp,
+                            "compare_status": "exists",
+                            "is_existing": 1,
+                            "matched_tally_ledger": t_name,
+                            "reason": m_info.get("reason", "")
+                        })
+                    else:
+                        canon_name = (m_info.get("canonical_name") if m_info else ext) or ext
+                        norm_k = narration_rules.normalize_ledger_key(canon_name)
+                        if norm_k in new_pool:
+                            canon_name = new_pool[norm_k]
+                        elif norm_k:
+                            new_pool[norm_k] = canon_name
+
+                        # Enforce proper Debit/Credit default group for parties
+                        if cur_group in {"Sundry Debtors", "Sundry Creditors", ""}:
+                            cur_group = "Sundry Debtors" if is_dep else "Sundry Creditors"
+
+                        create_count += 1
+                        reason_txt = (m_info.get("reason") if m_info else "") or "Not found in TallyPrime; ready to create."
+                        conn.execute(
+                            """UPDATE bank_transactions
+                               SET ai_suggested_ledger=?, ai_suggested_group=?, ai_is_existing=0,
+                                   ai_compare_status='create', ai_matched_tally_ledger='', ai_reason=?, updated_at=?
+                               WHERE id=?""",
+                            (canon_name, cur_group, reason_txt, now, tid)
+                        )
+                        results.append({
+                            "id": tid,
+                            "extracted_name": canon_name,
+                            "group": cur_group,
+                            "compare_status": "create",
+                            "is_existing": 0,
+                            "matched_tally_ledger": "",
+                            "reason": reason_txt
+                        })
+
+            try:
+                supabase_db.record_activity(
+                    "GEMINI_TALLY_COMPARE",
+                    f"{len(rows)} rows vs {len(existing_masters)} Tally ledgers",
+                    "",
+                    f"Exists={exists_count}, Create={create_count}, Assess={assess_count}",
+                    "success",
+                    active_company
+                )
+            except Exception:
+                pass
+
+            json_response(self, {
+                "ok": True,
+                "model_used": model_used,
+                "tally_ledger_count": len(existing_masters),
+                "summary": {
+                    "total": len(rows),
+                    "exists": exists_count,
+                    "create": create_count,
+                    "assess": assess_count
+                },
+                "results": results
+            })
+            return
+
         if self.path.startswith("/api/bank-statement/bulk-assign-ai"):
 
 
@@ -15989,7 +16558,24 @@ class DestockHandler(SimpleHTTPRequestHandler):
 
                 active_company = comp_row["value"] if comp_row else ""
 
-
+                # STRICT DUPLICATE GUARD: Never create a ledger if a case-insensitive match already exists in TallyPrime masters
+                existing_row = conn.execute(
+                    "SELECT name, parent FROM masters WHERE type IN ('ledger', 'gst_ledger') AND LOWER(TRIM(name))=LOWER(TRIM(?)) LIMIT 1",
+                    (name,)
+                ).fetchone()
+                if existing_row:
+                    existing_name = existing_row["name"]
+                    existing_parent = existing_row["parent"] or parent
+                    json_response(self, {
+                        "ok": True,
+                        "already_exists": True,
+                        "name": existing_name,
+                        "parent": existing_parent,
+                        "directPost": False,
+                        "queuedForConnector": False,
+                        "message": f"Ledger '{existing_name}' already exists in TallyPrime; skipped duplicate creation."
+                    })
+                    return
 
                 conn.execute(
 
